@@ -26,7 +26,7 @@ from ssl import SSLSocket
 from string import ascii_lowercase, ascii_uppercase, digits
 from typing import Any, Callable, NamedTuple
 
-from ptlibs.ptprinthelper import out_if
+from ptlibs.ptprinthelper import get_colored_text, out_if
 
 from .ptprinthelper import get_colored_text
 from ptlibs.threads import ptthreads
@@ -414,6 +414,10 @@ class FtpEngine:
         value = "yes" if ok else "No"
         self._access_mark(mark, f"{label:<{width}} {value}", indent=indent)
 
+    def _access_path_fact(self, label: str, ok: bool, *, indent: int) -> None:
+        """Result for the directory under test. yes is a warning, no is the safe result."""
+        self._access_mark("W" if ok else "O", f"{label}: {'yes' if ok else 'no'}", indent=indent)
+
     def _access_who_line(self, creds: Creds) -> None:
         if self.use_json:
             return
@@ -578,20 +582,20 @@ class FtpEngine:
         if extra:
             probe.proofs = probe.proofs + extra
 
-    def _access_listing_names(self, lines: list[str]) -> tuple[list[str], list[str], list[str]]:
+    def _access_listing_names(self, lines: list[str]) -> tuple[list[str], list[str], list[tuple[str, bool]]]:
         files: list[str] = []
         dirs: list[str] = []
-        shown: list[str] = []
+        shown: list[tuple[str, bool]] = []
         for line in lines:
             directory = _ftp_list_line_directory_rel_name(line)
             if directory and directory not in (".", "..") and "/" not in directory and "\\" not in directory:
                 dirs.append(directory)
-                shown.append(directory + "/")
+                shown.append((directory, True))
                 continue
             filename = _ftp_list_line_file_name(line)
             if filename and "/" not in filename and "\\" not in filename:
                 files.append(filename)
-                shown.append(filename)
+                shown.append((filename, False))
         return files, dirs, shown
 
     def _access_probe_dir(self, ftp, path: str, *, use_file: bool) -> AccessDirProbe:
@@ -618,11 +622,12 @@ class FtpEngine:
         self._access_mark("O", f"Directory listing: {'yes' if listing_ok else 'no'}", indent=12)
         files: list[str] = []
         dirs: list[str] = []
-        shown: list[str] = []
+        shown: list[tuple[str, bool]] = []
         if listing_ok:
             files, dirs, shown = self._access_listing_names(lines)
-            for name in shown:
-                self._tprint(name, "TEXT", indent=16)
+            for name, is_directory in shown:
+                color = "TITLE" if is_directory else "TEXT"
+                print(" " * 16 + get_colored_text(name, color), flush=True)
             if not shown:
                 for line in lines:
                     text = line.strip()
@@ -630,7 +635,7 @@ class FtpEngine:
                         self._tprint(text, "TEXT", indent=16)
         probe.listing_ok = listing_ok
         probe.lines = tuple(lines)
-        probe.names = tuple(shown)
+        probe.names = tuple(name for name, _is_directory in shown)
         probe.subdirs = tuple(dirs)
 
         named: str | None = None
@@ -659,7 +664,7 @@ class FtpEngine:
                 self._access_fact_line("Delete:", named_delete, warn_on_yes=True, indent=16)
 
         random_name = self._access_random_name()
-        self._tprint(f"Filename for test (random): {random_name}", "INFO", indent=12)
+        self._tprint(f"Filename for test (random: {random_name})", "INFO", indent=12)
         self._modes_vv_indent = 16
         random_write, reply = self._access_try_write(ftp, random_name)
         if random_write:
@@ -674,37 +679,51 @@ class FtpEngine:
             self._access_add_proof(probe, "delete", [("DELE " + random_name, reply)])
         self._access_fact_line("Delete:", random_delete, warn_on_yes=True, indent=16)
 
-        self._modes_vv_indent = 12
         dirname = "ptsrv" + self._access_token()
+        self._tprint(f"Directory for test (random: {dirname})", "INFO", indent=12)
+        self._modes_vv_indent = 16
         mkdir_ok, reply = self._access_try_mkd(ftp, dirname)
         if mkdir_ok:
             self._access_add_proof(probe, "write", [("MKD " + dirname, reply)])
-        self._access_fact_line("Create directory:", mkdir_ok, warn_on_yes=True, indent=12, width=18)
-        remove_name = dirname
+        self._access_fact_line("Create directory:", mkdir_ok, warn_on_yes=True, indent=16, width=18)
+        renamed = False
+        removed = False
         if mkdir_ok:
             new_name = "ptsrv" + self._access_token()
             try:
                 rnfr = ftp.sendcmd("RNFR " + dirname)
                 rnto = ftp.sendcmd("RNTO " + new_name)
             except ftplib.all_errors:
-                self._access_fact_line("Rename directory:", False, warn_on_yes=True, indent=12, width=18)
+                renamed = False
+                remove_name = dirname
             else:
-                probe.rename = True
+                renamed = True
                 remove_name = new_name
                 self._access_add_proof(
                     probe,
                     "rename",
                     [("RNFR " + dirname, str(rnfr)), ("RNTO " + new_name, str(rnto))],
                 )
-                self._access_fact_line("Rename directory:", True, warn_on_yes=True, indent=12, width=18)
-            try:
-                ftp.rmd(remove_name)
-            except ftplib.all_errors as exc:
-                self._access_mark(
-                    "W",
-                    self._snip(str(exc).strip()) or "Could not remove the directory created by this test.",
-                    indent=12,
-                )
+            if remove_name not in ("", "/", ".", ".."):
+                try:
+                    ftp.rmd(remove_name)
+                    removed = True
+                except ftplib.all_errors as exc:
+                    self._access_mark(
+                        "W",
+                        self._snip(str(exc).strip()) or "Could not remove the directory created by this test.",
+                        indent=16,
+                    )
+        probe.rename = renamed
+        self._access_fact_line("Rename directory:", renamed, warn_on_yes=True, indent=16, width=18)
+        self._access_fact_line("Delete directory:", removed, warn_on_yes=True, indent=16, width=18)
+
+        self._modes_vv_indent = 12
+        target_renamed, target_reply = self._access_try_rename_target(ftp, path)
+        if target_renamed:
+            probe.rename = True
+            self._access_add_proof(probe, "rename", [("RNFR " + path, target_reply), ("RNTO " + path, target_reply)])
+        self._access_path_fact(f"Rename directory ({path})", target_renamed, indent=12)
 
         if listing_ok and not any(item[0] == "read" for item in probe.proofs):
             pairs: list[tuple[str, str]] = []
@@ -742,7 +761,26 @@ class FtpEngine:
             probe.delete_path = self._access_place(path, random_name)
         return probe
 
+    def _access_try_rename_target(self, ftp, path: str) -> tuple[bool, str]:
+        """Try to rename the directory under test back onto itself.
+
+        A new destination would move the tree. The same path leaves it in place,
+        and a refusal is the safe result.
+        """
+        try:
+            reply = str(ftp.sendcmd("RNFR " + path) or "")
+        except ftplib.all_errors as exc:
+            return False, str(exc).strip()
+        if not reply.startswith("3"):
+            return False, reply
+        try:
+            done = str(ftp.sendcmd("RNTO " + path) or "")
+        except ftplib.all_errors as exc:
+            return False, str(exc).strip()
+        return done.startswith("2"), done
+
     def _access_delete_dir(self, ftp, probe: AccessDirProbe) -> None:
+        """Try to remove the directory under test. Only used with --delete."""
         path = probe.live_path or probe.path
         self._modes_vv_indent = 12
         if path == "/":
@@ -751,20 +789,20 @@ class FtpEngine:
         else:
             parent, _, name = path.rpartition("/")
             parent = parent or "/"
+            name = name or path
         try:
             if path != "/":
                 ftp.cwd(parent)
-            reply = ftp.rmd(name if path != "/" else "/")
+            reply = ftp.rmd(name)
         except ftplib.all_errors:
-            self._access_fact_line("Delete directory:", False, warn_on_yes=True, indent=12, width=18)
+            self._access_path_fact(f"Delete directory ({path})", False, indent=12)
             return
         probe.rmdir = True
         probe.delete = True
         if not probe.delete_path:
             probe.delete_path = path
-        sent = "RMD " + (name if path != "/" else "/")
-        self._access_add_proof(probe, "delete", [(sent, str(reply or ""))])
-        self._access_fact_line("Delete directory:", True, warn_on_yes=True, indent=12, width=18)
+        self._access_add_proof(probe, "delete", [("RMD " + name, str(reply or ""))])
+        self._access_path_fact(f"Delete directory ({path})", True, indent=12)
 
     def _access_walk(
         self, ftp, path: str, depth_left: int, *, use_file: bool, seen: set[str]
@@ -773,7 +811,7 @@ class FtpEngine:
         if path in seen:
             return []
         seen.add(path)
-        self._tprint(path, "INFO", indent=8)
+        self._tprint(f"Test of directory {path}", "INFO", indent=8)
         self._modes_vv_indent = 12
         try:
             probe = self._access_probe_dir(ftp, path, use_file=use_file)
@@ -793,9 +831,7 @@ class FtpEngine:
                 children.extend(
                     self._access_walk(ftp, child, depth_left - 1, use_file=False, seen=seen)
                 )
-        if getattr(self.args, "access_delete", False):
-            if children:
-                self._tprint(probe.live_path or probe.path, "INFO", indent=8)
+        if getattr(self.args, "access_delete", False) and path != "/":
             try:
                 self._access_delete_dir(ftp, probe)
             except ftplib.all_errors as exc:
@@ -1928,15 +1964,6 @@ class FtpEngine:
                     rendered = out_if(line, "ADDITIONS", True, colortext=True, indent=0)
                     if rendered:
                         output.add_string_to_output(rendered.rstrip("\n"))
-            if row is not None:
-                rendered = out_if(self._enumpath_text(row), "VULN", True, colortext=True, indent=0)
-                if rendered:
-                    output.add_string_to_output(rendered.rstrip("\n"))
-                if row.cleanup_failed:
-                    warning = out_if("Cleanup failed", "WARNING", True, colortext=True, indent=0)
-                    if warning:
-                        output.add_string_to_output(warning.rstrip("\n"))
-                self._enumpath_streamed = True
             return
         lock = getattr(self, "_enumpath_lock", None)
         if lock is None:
@@ -1945,11 +1972,6 @@ class FtpEngine:
         with lock:
             for line in lines:
                 self._dbg(line)
-            if row is not None:
-                self._tprint(self._enumpath_text(row), "VULN")
-                if row.cleanup_failed:
-                    self._tprint("Cleanup failed", "WARNING")
-                self._enumpath_streamed = True
 
     @staticmethod
     def _enumpath_text(row: PathEnumResult) -> str:
@@ -2032,16 +2054,26 @@ class FtpEngine:
         else:
             expect = self._enum_expect_pwd(parent, name)
             shown = pwd_after or "unknown"
-            if pwd_after and self._chroot_norm_pwd(pwd_after) == expect:
-                notes.append(f"CWD {name!r} → directory pwd={pwd_after}")
-            else:
+            if not (pwd_after and self._chroot_norm_pwd(pwd_after) == expect):
                 notes.append(f"CWD {name!r} → pwd={shown} (not {expect})")
+                self._enum_show(notes, None)
+                back: list[str] = []
+                self._enum_leave(ftp, parent, back)
+                self._enum_show(back, None)
+                return None
+            if not self._enum_mark_seen(pwd_after):
+                notes.append(f"CWD {name!r} → pwd={pwd_after} (already visited)")
+                self._enum_show(notes, None)
+                back = []
+                self._enum_leave(ftp, parent, back)
+                self._enum_show(back, None)
+                return None
+            notes.append(f"CWD {name!r} → directory pwd={pwd_after}")
+            row = self._fileenum_directory_row(ftp, pwd_after, notes)
             self._enum_show(notes, None)
-            back: list[str] = []
-            self._enum_leave(ftp, parent, back)
-            self._enum_show(back, None)
-            return None
+            return row
         try:
+            self._fileenum_binary(ftp)
             size = ftp.size(name)
         except ftplib.Error as exc:
             notes.append(f"SIZE {name!r} → {self._snip(str(exc))}")
@@ -2100,16 +2132,16 @@ class FtpEngine:
         rows: list[PathEnumResult] = []
         try:
             ftp.login(creds.user, creds.passw)
-            base_path = getattr(self.args, "base_path", "") or ""
-            if base_path:
-                try:
-                    ftp.cwd(base_path)
-                except ftplib.Error as exc:
-                    notes.append(f"CWD {base_path!r} → {self._snip(str(exc))}")
+            self._fileenum_binary(ftp)
+            start = self._fileenum_start_path()
+            try:
+                ftp.cwd(start)
+            except ftplib.Error as exc:
+                notes.append(f"CWD {start!r} → {self._snip(str(exc))}")
             try:
                 pwd = ftp.pwd()
             except (ftplib.Error, AttributeError):
-                pwd = base_path or "/"
+                pwd = start
             self._enum_mark_seen(pwd)
             if self._enum_claim_dir(pwd):
                 probe = ".ptsrvtester_probe_" + secrets.token_hex(4)
@@ -2194,23 +2226,118 @@ class FtpEngine:
             notes.append(f"RETR {path!r} → {self._snip(str(exc))}")
             return False
 
+    def _fileenum_accounts(self) -> list[Creds]:
+        """Anonymous and -u/-p both run when both were requested, same as ACCESS."""
+        keys: set[tuple[str, str]] = set()
+        found: list[Creds] = []
+
+        def add(creds: Creds) -> None:
+            key = (creds.user, creds.passw or "")
+            if key in keys:
+                return
+            keys.add(key)
+            found.append(creds)
+
+        if self.results.anonymous or getattr(self.args, "anonymous", False):
+            add(Creds("anonymous", ""))
+        if self.results.creds:
+            for creds in self.results.creds:
+                add(creds)
+        for creds in getattr(self, "_fileenum_direct", ()) or ():
+            add(creds)
+        return found
+
+    def _fileenum_login_secret(self, creds: Creds) -> tuple[str, str]:
+        secret = creds.passw or ""
+        if creds.user.lower() == "anonymous" and secret in ("", "-"):
+            secret = "anonymous@"
+        return creds.user, secret
+
+    def _fileenum_binary(self, ftp: ftplib.FTP) -> None:
+        """SIZE is refused in ASCII mode on some servers. Stay in binary."""
+        try:
+            ftp.voidcmd("TYPE I")
+        except Exception:
+            pass
+
+    def _fileenum_start_path(self) -> str:
+        return self._access_norm_path(getattr(self.args, "access_path", "/") or "/")
+
+    def _fileenum_directory_row(self, ftp: ftplib.FTP, pwd_after: str, notes: list[str]) -> PathEnumResult:
+        writable = deletable = cleanup_failed = False
+        if self._enum_claim_dir(pwd_after):
+            probe = ".ptsrvtester_probe_" + secrets.token_hex(4)
+            writable, deletable, cleanup_failed = self._enum_write_delete(ftp, probe, notes)
+        return PathEnumResult(
+            path=self._chroot_norm_pwd(pwd_after),
+            exists=True,
+            is_directory=True,
+            size=None,
+            writable=writable,
+            deletable=deletable,
+            cleanup_failed=cleanup_failed,
+        )
+
+    def _fileenum_leaf(self, path: str) -> str:
+        text = self._chroot_norm_pwd(path)
+        if text == "/":
+            return "/"
+        return text.rstrip("/").rsplit("/", 1)[-1]
+
+    def _fileenum_sort(self, rows: list[PathEnumResult]) -> list[PathEnumResult]:
+        order = {name: index for index, name in enumerate(getattr(self, "_fileenum_names", []) or [])}
+        extensions = getattr(self, "_fileenum_exts", None) or []
+
+        def stem_of(leaf: str) -> str:
+            for ext in extensions:
+                if ext and leaf.endswith(ext):
+                    return leaf[: -len(ext)]
+            return leaf
+
+        def key(row: PathEnumResult) -> tuple[int, str]:
+            leaf = self._fileenum_leaf(row.path)
+            return (order.get(stem_of(leaf), len(order)), leaf)
+
+        return sorted(rows, key=key)
+
+    def _fileenum_heading(self, path: str) -> None:
+        if self.use_json:
+            return
+        shown = self._chroot_norm_pwd(path)
+        self.out(f"File enumeration in {shown} directory", "INFO", colortext=True)
+
+    def _fileenum_print_name(self, row: PathEnumResult, indent: int) -> None:
+        if self.use_json:
+            return
+        if row.is_directory and row.writable:
+            color = "VULN"
+        elif row.is_directory:
+            color = "TITLE"
+        else:
+            color = "TEXT"
+        print(" " * indent + get_colored_text(self._fileenum_leaf(row.path), color), flush=True)
+        if row.cleanup_failed:
+            self._tprint("Cleanup failed", "WARNING", indent=indent)
+        self._enumpath_streamed = True
+
     def _path_enum_worker(self, chunk: list[str], creds: Creds, depth: int) -> list[PathEnumResult]:
         """One connection. Names from the start directory, then CDUP back."""
         results: list[PathEnumResult] = []
         ftp = self.connect()
         try:
-            ftp.login(creds.user, creds.passw)
-            base_path = getattr(self.args, "base_path", "") or ""
-            if base_path:
-                try:
-                    ftp.cwd(base_path)
-                except ftplib.Error:
-                    pass
+            user, secret = self._fileenum_login_secret(creds)
+            ftp.login(user, secret)
+            self._fileenum_binary(ftp)
+            here = getattr(self, "_fileenum_here", None) or self._fileenum_start_path()
             try:
-                here = ftp.pwd()
+                ftp.cwd(here)
+            except ftplib.Error:
+                pass
+            try:
+                here = self._chroot_norm_pwd(ftp.pwd())
             except (ftplib.Error, AttributeError):
-                here = base_path or "/"
-            self._fileenum_scan(ftp, here, chunk, depth, results)
+                here = self._fileenum_start_path()
+            self._fileenum_scan(ftp, here, chunk, depth, results, descend=False)
         finally:
             try:
                 ftp.close()
@@ -2218,14 +2345,14 @@ class FtpEngine:
                 pass
         return results
 
-    def _fileenum_extensions(self) -> list[str]:
-        """Suffixes from -e. An empty suffix tries the bare name as a directory."""
+    def _fileenum_extensions(self) -> list[str] | None:
+        """Suffixes from -e. None means each wordlist line is tried as written."""
         raw = getattr(self.args, "file_extensions", None) or []
         parts: list[str] = []
         for item in raw:
             parts.extend(re.split(r"[\s,]+", str(item)))
         if not any(part.strip() for part in parts) and not any(part == "" for part in parts):
-            return [""]
+            return None
         out: list[str] = []
         seen: set[str] = set()
         for part in parts:
@@ -2239,13 +2366,15 @@ class FtpEngine:
             if ext not in seen:
                 seen.add(ext)
                 out.append(ext)
-        return out or [""]
+        return out or None
 
     @staticmethod
-    def _fileenum_variants(stem: str, extensions: list[str]) -> list[tuple[str, bool]]:
+    def _fileenum_variants(stem: str, extensions: list[str] | None) -> list[tuple[str, bool]]:
         name = stem.replace("\\", "/").strip().strip("/")
         if not name or name in (".", ".."):
             return []
+        if extensions is None:
+            return [(name, False)]
         variants: list[tuple[str, bool]] = []
         for ext in extensions:
             if ext == "":
@@ -2322,12 +2451,31 @@ class FtpEngine:
         names: list[str],
         depth_left: int,
         out: list[PathEnumResult],
+        descend: bool = False,
     ) -> None:
-        """Try wordlist names here. With -r/--recursive, enter each directory that is found."""
-        extensions = getattr(self, "_fileenum_exts", None) or [""]
+        """Try wordlist names here. descend enters each directory before the next name."""
+        extensions = getattr(self, "_fileenum_exts", None)
+        per_name = 1 if not extensions else len(extensions)
         recurse = bool(getattr(self, "_fileenum_recurse", False))
         all_names = getattr(self, "_fileenum_names", None) or names
         here_n = self._chroot_norm_pwd(here)
+
+        def keep(row: PathEnumResult) -> None:
+            out.append(row)
+            progress = getattr(self, "_enum_progress", None)
+            if descend and row.is_directory and recurse and depth_left > 0:
+                if progress is not None:
+                    progress.add_total(len(all_names) * per_name)
+                self._fileenum_scan(ftp, row.path, all_names, depth_left - 1, out, descend=True)
+            if row.is_directory:
+                back: list[str] = []
+                if progress is not None:
+                    self._enum_tls.output = progress.new_output()
+                self._enum_leave(ftp, here_n, back)
+                self._enum_show(back, None)
+                if progress is not None:
+                    progress.flush(self._enum_tls.output, repaint=False)
+
         for stem in names:
             for remote, is_directory in self._fileenum_variants(stem, extensions):
                 progress = getattr(self, "_enum_progress", None)
@@ -2336,77 +2484,163 @@ class FtpEngine:
                 if is_directory:
                     row = self._fileenum_enter(ftp, here_n, remote)
                     self._fileenum_flush(remote)
-                    if row is None:
-                        continue
-                    out.append(row)
-                    if recurse and depth_left > 0:
-                        if progress is not None:
-                            progress.add_total(len(all_names) * len(extensions))
-                        self._fileenum_scan(ftp, row.path, all_names, depth_left - 1, out)
-                    back: list[str] = []
-                    if progress is not None:
-                        self._enum_tls.output = progress.new_output()
-                    self._enum_leave(ftp, here_n, back)
-                    self._enum_show(back, None)
-                    if progress is not None:
-                        progress.flush(self._enum_tls.output, repaint=False)
+                    if row is not None:
+                        keep(row)
                     continue
                 hit = self._enum_try_file(ftp, here_n, remote)
                 self._fileenum_flush(remote)
-                if hit is not None:
+                if hit is None:
+                    continue
+                if hit.is_directory:
+                    keep(hit)
+                else:
                     out.append(hit)
 
+    def _fileenum_collect(self, creds: Creds, here: str) -> list[PathEnumResult]:
+        """Every wordlist hit in one directory. Recursion is done by the caller."""
+        self._fileenum_here = here
+        names = list(getattr(self, "_fileenum_names", []) or [])
+        extensions = getattr(self, "_fileenum_exts", None)
+        per_name = 1 if not extensions else len(extensions)
+        threads = 1 if getattr(self, "_fileenum_tree", False) else max(1, int(getattr(self.args, "threads", None) or 5))
+        total = len(names) * per_name
+        progress = ThreadedProgress(total, enabled=not self.use_json and not getattr(self, "_fileenum_tree", False))
+        self._enum_progress = progress
+        try:
+            if names:
+                progress.kickoff(self._fileenum_label(names[0]))
+            k, m = divmod(len(names), threads)
+            chunks = [
+                names[i * k + min(i, m) : (i + 1) * k + min(i + 1, m)]
+                for i in range(threads)
+            ]
+            chunks = [chunk for chunk in chunks if chunk]
+
+            def worker(chunk: list[str]) -> list[PathEnumResult]:
+                return self._path_enum_worker(chunk, creds, 0)
+
+            pt = ptthreads.PtThreads(print_errors=False)
+            raw_returns = pt.threads(chunks, worker, min(len(chunks), threads)) or []
+            seen: set[str] = set()
+            rows: list[PathEnumResult] = []
+            for chunk_rows in raw_returns:
+                if not isinstance(chunk_rows, list):
+                    continue
+                for row in chunk_rows:
+                    if row.path in seen:
+                        continue
+                    seen.add(row.path)
+                    rows.append(row)
+            return self._fileenum_sort(rows)
+        finally:
+            progress.finalize()
+            self._enum_progress = None
+
+    def _fileenum_sections(self, creds: Creds, here: str, depth_left: int, out: list[PathEnumResult]) -> None:
+        """One heading per directory, then the same search inside each directory that was found."""
+        found = self._fileenum_collect(creds, here)
+        if found:
+            self._fileenum_heading(here)
+            for row in found:
+                self._fileenum_print_name(row, 4)
+                out.append(row)
+        if self._fileenum_recurse and depth_left > 0:
+            for row in found:
+                if row.is_directory:
+                    self._fileenum_sections(creds, row.path, depth_left - 1, out)
+
+    def _fileenum_tree_walk(
+        self,
+        ftp: ftplib.FTP,
+        here: str,
+        depth_left: int,
+        indent: int,
+        out: list[PathEnumResult],
+        *,
+        root: bool = False,
+    ) -> None:
+        """Print names as they are found. A directory's contents are indented under its name."""
+        try:
+            ftp.cwd(here)
+        except ftplib.Error:
+            return
+        found: list[PathEnumResult] = []
+        self._fileenum_scan(ftp, here, list(self._fileenum_names), depth_left, found, descend=False)
+        found = self._fileenum_sort(found)
+        if root and found:
+            self._fileenum_heading(here)
+        for row in found:
+            self._fileenum_print_name(row, indent)
+            out.append(row)
+            if row.is_directory and self._fileenum_recurse and depth_left > 0:
+                self._fileenum_tree_walk(ftp, row.path, depth_left - 1, indent + 4, out)
+
     def path_enumeration(self, creds: Creds, names: list[str], depth: int) -> list[PathEnumResult]:
-        """Wordlist names in the start directory. -r continues inside directories that exist."""
+        """Wordlist names in --path. -r lists each directory, --tree indents one tree."""
         if not names:
             return []
         depth = max(0, int(depth))
         extensions = self._fileenum_extensions()
         self._fileenum_exts = extensions
         self._fileenum_names = list(names)
-        self._fileenum_recurse = bool(getattr(self.args, "recursive", False))
+        tree = bool(getattr(self.args, "file_tree", False))
+        self._fileenum_tree = tree
+        self._fileenum_recurse = bool(getattr(self.args, "recursive", False) or tree)
+        self._fileenum_descend = False
         self._enumpath_lock = threading.Lock()
         self._enum_write_seen = set()
         self._enum_visited = set()
-        self._enumpath_streamed = False
         self._enum_tls = threading.local()
-        enum_threads = max(1, int(getattr(self.args, "threads", None) or 5))
-        total = len(names) * len(extensions)
-        progress = ThreadedProgress(total, enabled=not self.use_json)
-        self._enum_progress = progress
+        self._enum_progress = None
+        here = self._fileenum_prepare_start(creds)
+        if here is None:
+            return []
+        self._enum_mark_seen(here)
+        out: list[PathEnumResult] = []
         self._dbg(
             f"File enumeration: {len(names)} names, extensions={extensions}, "
-            f"recurse={self._fileenum_recurse}, depth={depth}, threads={enum_threads}"
+            f"recurse={self._fileenum_recurse}, tree={tree}, depth={depth}, start={here}"
         )
+        if tree:
+            ftp = self.connect()
+            try:
+                user, secret = self._fileenum_login_secret(creds)
+                ftp.login(user, secret)
+                self._fileenum_binary(ftp)
+                self._fileenum_tree_walk(ftp, here, depth, 4, out, root=True)
+            finally:
+                try:
+                    ftp.close()
+                except Exception:
+                    pass
+            return out
+        self._fileenum_sections(creds, here, depth, out)
+        return out
+
+    def _fileenum_prepare_start(self, creds: Creds) -> str | None:
+        """Log in, switch to binary, and enter --path. None when that directory cannot be entered."""
+        ftp = self.connect()
         try:
-            first = names[0] if names else ""
-            progress.kickoff(self._fileenum_label(first))
-            self._enum_tls.output = progress.new_output()
-            flat: list[PathEnumResult] = list(self._enum_login_directory(creds))
-            progress.flush(self._enum_tls.output, repaint=False)
-            k, m = divmod(len(names), enum_threads)
-            chunks = [
-                names[i * k + min(i, m) : (i + 1) * k + min(i + 1, m)]
-                for i in range(enum_threads)
-            ]
-            chunks = [c for c in chunks if c]
-
-            def worker(chunk: list[str]) -> list[PathEnumResult]:
-                return self._path_enum_worker(chunk, creds, depth)
-
-            pt = ptthreads.PtThreads(print_errors=False)
-            raw_returns = pt.threads(chunks, worker, min(len(chunks), enum_threads)) or []
-            seen = {row.path for row in flat}
-            for r in raw_returns:
-                if isinstance(r, list):
-                    for p in r:
-                        if p.path not in seen:
-                            seen.add(p.path)
-                            flat.append(p)
-            return flat
+            user, secret = self._fileenum_login_secret(creds)
+            ftp.login(user, secret)
+            self._fileenum_binary(ftp)
+            start = self._fileenum_start_path()
+            ftp.cwd(start)
+            try:
+                landed = ftp.pwd()
+            except (ftplib.Error, AttributeError):
+                landed = start
+            return self._chroot_norm_pwd(landed or start)
+        except Exception as exc:
+            text = self._snip(str(exc)) or "Could not enter the directory."
+            self._tprint(text, "WARNING")
+            self._enumpath_streamed = True
+            return None
         finally:
-            progress.finalize()
-            self._enum_progress = None
+            try:
+                ftp.close()
+            except Exception:
+                pass
 
     @staticmethod
     def _norm_ftp_reply_text(s: str) -> str:
@@ -3110,31 +3344,41 @@ class FtpEngine:
         return reply or None
 
     def _modes_finish_list(self, ftp, data: socket.socket) -> str | None:
-        """Read the listing until EOF or until the server sends the final reply."""
+        """Read the listing, close the data connection, then read the completion code.
+
+        ProFTPD 1.3.1 sends 226 only after the client closes the data socket.
+        A 226 that is already waiting is taken before that close.
+        """
         deadline = time.monotonic() + 10
         try:
             data.settimeout(0.4)
         except Exception:
             pass
-        while time.monotonic() < deadline:
+        try:
+            while time.monotonic() < deadline:
+                try:
+                    block = data.recv(8192)
+                except (TimeoutError, socket.timeout):
+                    block = None
+                except OSError as exc:
+                    if not self._modes_timed_out(str(exc)):
+                        return str(exc).strip() or type(exc).__name__
+                    block = None
+                if block:
+                    continue
+                reply = self._modes_control_reply(ftp, 0.2)
+                code = self._modes_code(reply)
+                if reply is not None and (code is None or code >= 200):
+                    return reply
+                if block == b"":
+                    break
+        finally:
             try:
-                block = data.recv(8192)
-            except (TimeoutError, socket.timeout):
-                block = None
-            except OSError as exc:
-                if not self._modes_timed_out(str(exc)):
-                    return str(exc).strip() or type(exc).__name__
-                block = None
-            if block:
-                continue
-            reply = self._modes_control_reply(ftp, 0.2)
-            code = self._modes_code(reply)
-            if reply is not None and (code is None or code >= 200):
-                return reply
-            if block == b"":
-                remaining = deadline - time.monotonic()
-                return self._modes_control_reply(ftp, max(remaining, 2.0))
-        return self._modes_control_reply(ftp, 2)
+                data.close()
+            except Exception:
+                pass
+        remaining = deadline - time.monotonic()
+        return self._modes_control_reply(ftp, max(remaining, 2.0))
 
     def _modes_read_list(self, ftp, data: socket.socket) -> tuple[str, str | None, bool]:
         try:
@@ -8010,7 +8254,7 @@ class FtpEngine:
         if err is not None:
             self._tprint(err, "WARNING" if self._is_login_skip(err) else "VULN")
             return
-        self._tprint("No wordlist path was reachable", "NOTVULN")
+        self._tprint("No files or directories found", "NOTVULN", indent=0)
 
     def _modes_probe_text(self, probe: ModeCommandProbe) -> str:
         if probe.kind == "supported":

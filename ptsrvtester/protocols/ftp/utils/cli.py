@@ -30,7 +30,7 @@ class FTPArgs(ArgsWithBruteforce):
     wordlist: str | None
     file_extensions: list[str] | None
     enum_depth: int | None
-    base_path: str
+    file_tree: bool
     pasv_port_audit_samples: int | None
     pasv_port_audit_max_span: int | None
     conn_limit_count: int | None
@@ -144,15 +144,15 @@ class FTPArgs(ArgsWithBruteforce):
         mods = parser.add_argument_group("TEST OPTIONS")
         mods.add_argument("-l", "--access-list", action="store_true", help="ACCESS: display root directory listing")
         mods.add_argument("-f", "--file", type=str, dest="access_file", metavar="<name>", help="ACCESS: remote file name when listing is refused")
-        mods.add_argument("--path", type=str, default="/", dest="access_path", metavar="<dir>", help="ACCESS/ZIPXXE/EICAR: directory to test or upload into (default: /)")
-        mods.add_argument("--delete", action="store_true", dest="access_delete", help="ACCESS: also delete an existing file and the tested directory. EICAR: delete the uploaded files together after --delay. ZIPXXE: delete the uploaded files after --delay")
+        mods.add_argument("-pt", "--path", type=str, default="/", dest="access_path", metavar="<dir>", help="ACCESS/ZIPXXE/EICAR/FILEENUM: directory to test, upload into, or enumerate (default: /)")
+        mods.add_argument("-D", "--delete", action="store_true", dest="access_delete", help="ACCESS: also delete an existing file and the tested directory, except /. EICAR: delete the uploaded files together after --delay. ZIPXXE: delete the uploaded files after --delay")
         mods.add_argument("-B", "--bounce", type=valid_target_bounce, help="ACCESS: FTP bounce to IP:PORT / HOST:PORT")
         mods.add_argument("--bounce-file", type=str, help="ACCESS: file with request for bounce")
         mods.add_argument("-w", "--wordlist", type=str, dest="wordlist", metavar="<file>", help="FILEENUM: names to try, one per line")
         mods.add_argument("-e", "--extension", nargs="+", dest="file_extensions", metavar="<ext>", help="FILEENUM: suffixes, comma or space separated. An empty suffix tries the name as a directory")
         mods.add_argument("-r", "--recursive", action="store_true", dest="recursive", help="ACCESS/FILEENUM: also continue inside directories that are found")
-        mods.add_argument("--depth", type=int, default=None, dest="enum_depth", metavar="<n>", help="FILEENUM -r/--recursive depth (default: 5). ACCESS -r/--recursive depth (default: 1)")
-        mods.add_argument("--base-path", type=str, default="", dest="base_path", help="FILEENUM: start directory")
+        mods.add_argument("--tree", action="store_true", dest="file_tree", help="FILEENUM: print one indented tree on a single thread")
+        mods.add_argument("-dp", "--depth", type=int, default=None, dest="enum_depth", metavar="<n>", help="FILEENUM -r/--recursive depth (default: 5). ACCESS -r/--recursive depth (default: 1)")
         mods.add_argument("--pasv-port-audit-samples", type=int, default=None, dest="pasv_port_audit_samples", metavar="<n>", help=argparse.SUPPRESS)
         mods.add_argument("--pasv-port-audit-max-span", type=int, default=None, dest="pasv_port_audit_max_span", metavar="<n>", help=argparse.SUPPRESS)
         mods.add_argument("-c", "--count", type=int, default=None, dest="conn_limit_count", metavar="<n>", help=argparse.SUPPRESS)
@@ -164,7 +164,7 @@ class FTPArgs(ArgsWithBruteforce):
         mods.add_argument("--user-enum-timing", action="store_true", dest="user_enum_timing")
         mods.add_argument("--user-enum-max", type=int, default=0, dest="user_enum_max", metavar="<n>")
         mods.add_argument(
-            "--delay", "--eicar-post-stor-delay", type=float, default=None,
+            "-d", "--delay", "--eicar-post-stor-delay", type=float, default=None,
             dest="eicar_post_stor_delay", metavar="<sec>",
         )
         mods.add_argument(
@@ -204,7 +204,7 @@ def validate_ftp_selection(args) -> None:
         "ALL" in codes or "FILEENUM" in codes or "ACCESS" in codes
     ):
         if int(args.enum_depth) < 1:
-            raise argparse.ArgumentError(None, "--depth must be >= 1")
+            raise argparse.ArgumentError(None, "-dp/--depth must be >= 1")
     if not codes or "ALL" in codes:
         return
     if "USRENUM" in codes and not (
@@ -217,6 +217,8 @@ def validate_ftp_selection(args) -> None:
         raise argparse.ArgumentError(None, "--extension requires -ts FILEENUM")
     if getattr(args, "recursive", False) and "ACCESS" not in codes and "FILEENUM" not in codes:
         raise argparse.ArgumentError(None, "-r/--recursive requires -ts ACCESS or -ts FILEENUM")
+    if getattr(args, "file_tree", False) and "FILEENUM" not in codes:
+        raise argparse.ArgumentError(None, "--tree requires -ts FILEENUM")
     need_creds = {"ACCESS", "FILEENUM", "CMDAUDITACTIVE", "ZIPXXE", "CHROOT", "EICAR"} & set(codes)
     # ACCESS/EICAR etc. may rely on -ts ANON in the same run (results.anonymous) — allow ANON+ACCESS
     if need_creds and not _has_creds(args) and "ANON" not in codes:
@@ -229,10 +231,10 @@ def validate_ftp_selection(args) -> None:
         raise argparse.ArgumentError(None, "--access-list requires -ts ACCESS")
     if "ACCESS" not in codes:
         if getattr(args, "access_delete", False) and "EICAR" not in codes and "ZIPXXE" not in codes:
-            raise argparse.ArgumentError(None, "--delete requires -ts ACCESS, -ts EICAR or -ts ZIPXXE")
+            raise argparse.ArgumentError(None, "-D/--delete requires -ts ACCESS, -ts EICAR or -ts ZIPXXE")
         path = getattr(args, "access_path", "/") or "/"
-        if path not in ("/", "") and "ZIPXXE" not in codes and "EICAR" not in codes:
-            raise argparse.ArgumentError(None, "--path requires -ts ACCESS, -ts ZIPXXE or -ts EICAR")
+        if path not in ("/", "") and "ZIPXXE" not in codes and "EICAR" not in codes and "FILEENUM" not in codes:
+            raise argparse.ArgumentError(None, "-pt/--path requires -ts ACCESS, -ts ZIPXXE, -ts EICAR or -ts FILEENUM")
     if "ZIPXXE" not in codes and (
         getattr(args, "ftp_dos_zip_small", False)
         or getattr(args, "ftp_dos_zip_medium", False)

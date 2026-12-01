@@ -61,9 +61,11 @@ def valid_target(
 
 
 RDP_TEST_ORDER = (
+    "IDENTIFY",
     "NLA",
     "RDPSEC",
     "CREDSSP",
+    "EARLY",
     "RDPENC",
     "CAPABIL",
     "VERSION",
@@ -74,16 +76,22 @@ RDP_TEST_ORDER = (
     "AUTHMETHODS",
     "USERENUM",
     "BRUTE",
+    "RDSTLS",
+    "RDSAAD",
     "RATELIMIT",
 )
 RDP_TEST_ALIASES = {"INFO": "NTLMINFO"}
 RDP_TEST_CHOICES = RDP_TEST_ORDER + tuple(RDP_TEST_ALIASES)
 IMPLEMENTED_TESTS = set(RDP_TEST_ORDER)
 RDP_EXPLICIT_ONLY_TESTS = frozenset(
-    {"AUTHMETHODS", "USERENUM", "BRUTE", "RATELIMIT"}
+    {"IDENTIFY", "EARLY", "AUTHMETHODS", "USERENUM", "BRUTE", "RATELIMIT", "RDSTLS", "RDSAAD"}
 )
 
 _RDP_TEST_HELP = {
+    "IDENTIFY": {
+        "description": "Identify an RDP service",
+        "detail": "Report the initial RDP negotiation response without sending an additional request.",
+    },
     "NLA": {
         "description": "Check whether Network Level Authentication is required",
         "detail": "Compare CredSSP negotiation with TLS and Standard RDP Security without NLA.",
@@ -95,6 +103,10 @@ _RDP_TEST_HELP = {
     "CREDSSP": {
         "description": "Check CredSSP protocol support",
         "detail": "Negotiate CredSSP/NLA without submitting credentials.",
+    },
+    "EARLY": {
+        "description": "Check Early User Authorization negotiation",
+        "detail": "Check whether the server selects HYBRID_EX during negotiation without authenticating.",
     },
     "RDPENC": {
         "description": "Enumerate RDP security and encryption",
@@ -200,6 +212,20 @@ _RDP_TEST_HELP = {
             ["", "--lockout-test", "", "May lock the supplied disposable account; no wordlists"],
             ["", "--lockout-attempts", "<count>", "Disposable-account attempts (default: 3; range: 1-20)"],
             ["", "--insecure-auth", "", "Allow credentials with an unverified RDP TLS certificate"],
+        ),
+    },
+    "RDSTLS": {
+        "description": "Check RDSTLS negotiation",
+        "detail": (
+            "Offer RDSTLS and report the server's negotiation response "
+            "without submitting credentials."
+        ),
+    },
+    "RDSAAD": {
+        "description": "Check RDS AAD Auth negotiation",
+        "detail": (
+            "Offer RDS AAD Auth and report the server's negotiation response "
+            "without submitting credentials."
         ),
     },
     "RATELIMIT": {
@@ -379,9 +405,11 @@ class RDPArgs(BaseArgs):
             {"options": [
                 ["-tg", "--target", "<host>", "Target IP[:PORT] or HOST[:PORT] (default port: 3389)"],
                 ["-ts", "--tests", "<test>", "Specify tests; 'rdp -ts <TEST> -h' for test options"],
+                ["", "", "IDENTIFY", "Identify an RDP service from its initial negotiation response"],
                 ["", "", "NLA", "Network Level Authentication requirement test"],
                 ["", "", "RDPSEC", "Legacy Standard RDP Security negotiation test"],
                 ["", "", "CREDSSP", "CredSSP protocol support test"],
+                ["", "", "EARLY", "Check Early User Authorization negotiation"],
                 ["", "", "RDPENC", "Security protocols and RDP encryption enumeration"],
                 ["", "", "CAPABIL", "RDP capability negotiation"],
                 ["", "", "VERSION", "RDP protocol version reported by the server"],
@@ -393,6 +421,8 @@ class RDPArgs(BaseArgs):
                 ["", "", "AUTHMETHODS", "NLA/CredSSP password authentication through NTLM and Kerberos"],
                 ["", "", "USERENUM", "Username enumeration test"],
                 ["", "", "BRUTE", "Password-guessing protection test"],
+                ["", "", "RDSTLS", "Check RDSTLS negotiation"],
+                ["", "", "RDSAAD", "Check RDS AAD Auth negotiation"],
                 ["", "", "RATELIMIT", "RDP connection limiting test"],
                 ["-u", "--user", "<name> …", "Username(s) for account-based tests"],
                 ["-U", "--users", "<wordlist>", "Username wordlist for USERENUM or BRUTE"],
@@ -422,14 +452,19 @@ class RDPArgs(BaseArgs):
             {"note": [
                 "Use -p/--password without a value to supply an empty password.",
                 (
-                    "When -ts/--tests is omitted, all safe pre-auth tests are "
-                    "executed; AUTH is also executed when both credentials are "
-                    "supplied."
+                    "When -ts/--tests is omitted, the standard pre-auth tests run. "
+                    "AUTH also runs when both credentials are supplied."
                 ),
                 "AUTH performs one CredSSP/NTLM authentication attempt.",
                 (
                     "AUTHMETHODS, USERENUM, BRUTE and RATELIMIT are "
                     "explicit-only and are not implied by ALL."
+                ),
+                "Select IDENTIFY or EARLY explicitly to report the corresponding negotiation result.",
+                (
+                    "Select RDSTLS or RDSAAD explicitly to check that protocol "
+                    "after the initial service check. "
+                    "The standard suite and ALL cover both protocols through RDPENC."
                 ),
                 (
                     "USERENUM requires --allow-auth-failures; "
@@ -500,9 +535,9 @@ class RDPArgs(BaseArgs):
             type=_valid_test_token,
             metavar="TEST",
             help=(
-                "tests to run: NLA, RDPSEC, CREDSSP, RDPENC, CAPABIL, "
+                "tests to run: IDENTIFY, NLA, RDPSEC, CREDSSP, EARLY, RDPENC, CAPABIL, "
                 "VERSION, OSDETECT, SSL, NTLMINFO, INFO, AUTH, AUTHMETHODS, USERENUM, BRUTE, "
-                "RATELIMIT; use 'rdp -ts <TEST> -h' for details"
+                "RDSTLS, RDSAAD, RATELIMIT. Use 'rdp -ts <TEST> -h' for details"
             ),
         )
         parser.set_defaults(login=None)

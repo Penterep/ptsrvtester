@@ -150,6 +150,15 @@ PROTOCOL_NAMES = {
     PROTOCOL_RDSAAD: "RDSAAD",
 }
 
+_TARGETED_SECURITY_PROTOCOLS = {
+    "RDSTLS": ("RDSTLS negotiation test", "RDSTLS", PROTOCOL_RDSTLS),
+    "RDSAAD": ("RDS AAD Auth negotiation test", "RDS AAD authentication", PROTOCOL_RDSAAD),
+}
+_NEGOTIATION_CHECK_HEADINGS = {
+    "IDENTIFY": "RDP service identification",
+    "EARLY": "Early User Authorization negotiation test",
+}
+
 NEGOTIATION_RESPONSE_FLAGS = {
     NEG_RSP_EXTENDED_CLIENT_DATA_SUPPORTED: "Extended Client Data",
     NEG_RSP_DYNVC_GFX_PROTOCOL_SUPPORTED: "Graphics Pipeline",
@@ -403,6 +412,12 @@ class NegotiationProbe:
             )
             return f"{self.name}: requested {requested}, failed ({reason})"
         return f"{self.name}: requested {requested}, error ({self.error or 'unknown error'})"
+
+
+@dataclass(frozen=True)
+class NegotiationCheckResult:
+    status: str
+    probe: NegotiationProbe
 
 
 @dataclass
@@ -731,6 +746,8 @@ class RDPResults:
     connection_limit: RDPConnectionLimitResult | None = None
     not_implemented: list[str] = field(default_factory=list)
     module_errors: dict[str, str] = field(default_factory=dict)
+    targeted_security_probes: dict[str, NegotiationProbe] = field(default_factory=dict)
+    negotiation_checks: dict[str, NegotiationCheckResult] = field(default_factory=dict)
 
 
 def _split_ntlm_login(login: str) -> tuple[str | None, str]:
@@ -2138,6 +2155,8 @@ class RDP(BaseModule):
         self.connect_host = getattr(args, "_rdp_resolved_ip", args.target.ip)
         self._security_probes: list[NegotiationProbe] | None = None
         self._service_preflight_probe: NegotiationProbe | None = None
+        self._credssp_only_probe: NegotiationProbe | None = None
+        self._targeted_security_probes: dict[str, NegotiationProbe] = {}
         self._basic_settings_result: BasicSettingsResult | None = None
         self._ntlm_info_preflight_result: NTLMInfoResult | None = None
         self._auth_tls_validation_result: AuthTLSValidationResult | None = None
@@ -2187,14 +2206,20 @@ class RDP(BaseModule):
         """Execute one discovered RDP test while retaining this scan's shared caches."""
         canonical = RDP_TEST_ALIASES.get(str(test).upper(), str(test).upper())
         self.ptdebug(f"Starting {canonical} test")
-        if canonical == "NLA":
+        if canonical == "IDENTIFY":
+            self.results.negotiation_checks[canonical] = self._run_identify_test()
+        elif canonical == "NLA":
             self.results.nla = self._run_nla_test()
         elif canonical == "RDPSEC":
             self.results.rdp_security = self._run_rdp_security_test()
         elif canonical == "CREDSSP":
             self.results.credssp = self._run_credssp_test()
+        elif canonical == "EARLY":
+            self.results.negotiation_checks[canonical] = self._run_early_test()
         elif canonical == "RDPENC":
             self.results.rdp_encryption = self._run_rdp_encryption_test()
+        elif canonical in _TARGETED_SECURITY_PROTOCOLS:
+            self.results.targeted_security_probes[canonical] = self._get_targeted_security_probe(canonical)
         elif canonical == "CAPABIL":
             self.results.capabilities = self._run_capability_test()
         elif canonical == "VERSION":
@@ -2269,6 +2294,18 @@ class RDP(BaseModule):
             "BRUTE": ("RDP password-guessing protections", self.results.brute_protection, self._output_brute_protection_text),
             "RATELIMIT": ("RDP connection rate limiting", self.results.connection_limit, self._output_rate_limit_text),
         }
+        for code, (heading, _, _) in _TARGETED_SECURITY_PROTOCOLS.items():
+            outputters[code] = (
+                heading,
+                self.results.targeted_security_probes.get(code),
+                self._output_targeted_security_protocol_text,
+            )
+        for code, heading in _NEGOTIATION_CHECK_HEADINGS.items():
+            outputters[code] = (
+                heading,
+                self.results.negotiation_checks.get(code),
+                self._output_negotiation_check_text,
+            )
         entry = outputters.get(canonical)
         if entry is None or entry[1] is None:
             return
@@ -3610,6 +3647,26 @@ class RDP(BaseModule):
             self.ptdebug("Service preflight: using cached RDP negotiation")
         return self._service_preflight_probe
 
+    def _run_identify_test(self) -> NegotiationCheckResult:
+        probe = self.preflight_service()
+        if probe.failed_by_server or (probe.successful and probe.note is None):
+            return NegotiationCheckResult("identified", probe)
+        return NegotiationCheckResult("inconclusive", probe)
+
+    def _get_credssp_only_probe(self) -> NegotiationProbe:
+        if self._credssp_only_probe is None:
+            self._credssp_only_probe = self._negotiate(
+                "CredSSP/NLA only", PROTOCOL_HYBRID | PROTOCOL_HYBRID_EX
+            )
+        return self._credssp_only_probe
+
+    def _run_early_test(self) -> NegotiationCheckResult:
+        probe = self.preflight_service()
+        if probe.selected_protocol != PROTOCOL_HYBRID_EX:
+            probe = self._get_credssp_only_probe()
+        status = "accepted" if probe.selected_protocol == PROTOCOL_HYBRID_EX else "inconclusive"
+        return NegotiationCheckResult(status, probe)
+
     def _get_security_probes(self) -> list[NegotiationProbe]:
         if self._security_probes is not None:
             self.ptdebug("Security negotiation: using cached protocol probes")
@@ -3622,7 +3679,7 @@ class RDP(BaseModule):
                 "Full negotiation",
                 PROTOCOL_SSL | PROTOCOL_HYBRID | PROTOCOL_HYBRID_EX,
             ),
-            self._negotiate("CredSSP/NLA only", PROTOCOL_HYBRID | PROTOCOL_HYBRID_EX),
+            self._get_credssp_only_probe(),
             self._negotiate("TLS without NLA", PROTOCOL_SSL),
             self._negotiate("Standard RDP Security", PROTOCOL_RDP),
         ]
@@ -3701,17 +3758,20 @@ class RDP(BaseModule):
 
         return CredSSPResult(status, hybrid_ex_supported, probes)
 
+    def _get_targeted_security_probe(self, code: str) -> NegotiationProbe:
+        if code not in self._targeted_security_probes:
+            _, name, protocol = _TARGETED_SECURITY_PROTOCOLS[code]
+            self._targeted_security_probes[code] = self._negotiate(name, protocol)
+        return self._targeted_security_probes[code]
+
     def _run_rdp_encryption_test(self) -> RDPEncryptionResult:
-        protocol_specs = (
-            ("Standard RDP Security", PROTOCOL_RDP),
-            ("TLS without NLA", PROTOCOL_SSL),
-            ("CredSSP", PROTOCOL_HYBRID),
-            ("RDSTLS", PROTOCOL_RDSTLS),
-            ("CredSSP with Early User Authorization", PROTOCOL_HYBRID_EX),
-            ("RDS AAD authentication", PROTOCOL_RDSAAD),
-        )
         protocol_probes = [
-            self._negotiate(name, protocol) for name, protocol in protocol_specs
+            self._negotiate("Standard RDP Security", PROTOCOL_RDP),
+            self._negotiate("TLS without NLA", PROTOCOL_SSL),
+            self._negotiate("CredSSP", PROTOCOL_HYBRID),
+            self._get_targeted_security_probe("RDSTLS"),
+            self._negotiate("CredSSP with Early User Authorization", PROTOCOL_HYBRID_EX),
+            self._get_targeted_security_probe("RDSAAD"),
         ]
         successful_or_rejected = [
             probe
@@ -5182,6 +5242,25 @@ class RDP(BaseModule):
             ):
                 defer_vulnerability(vulnerability)
 
+        for code, probe in self.results.targeted_security_probes.items():
+            if emit_text:
+                heading, _, _ = _TARGETED_SECURITY_PROTOCOLS[code]
+                self.ptprint(heading, Out.INFO)
+                self._output_targeted_security_protocol_text(probe)
+            properties[code.lower()] = {
+                "status": self._targeted_security_protocol_status(probe),
+                "probe": self._negotiation_probe_json(probe),
+            }
+
+        for code, result in self.results.negotiation_checks.items():
+            if emit_text:
+                self.ptprint(_NEGOTIATION_CHECK_HEADINGS[code], Out.INFO)
+                self._output_negotiation_check_text(result)
+            properties[code.lower()] = {
+                "status": result.status,
+                "probe": self._negotiation_probe_json(result.probe),
+            }
+
         if self.results.capabilities is not None:
             if emit_text:
                 self._output_capabilities_text(self.results.capabilities)
@@ -5428,6 +5507,28 @@ class RDP(BaseModule):
             )
         for probe in result.probes:
             self.ptdebug(probe.summary())
+
+    @staticmethod
+    def _targeted_security_protocol_status(probe: NegotiationProbe) -> str:
+        if probe.selected_protocol == probe.requested_protocols:
+            return "accepted"
+        if probe.failed_by_server:
+            return "rejected"
+        if probe.successful and not probe.note:
+            return "different_protocol"
+        return "inconclusive"
+
+    def _output_targeted_security_protocol_text(self, probe: NegotiationProbe) -> None:
+        status = self._targeted_security_protocol_status(probe).replace("_", " ")
+        details = probe.note or probe.summary()
+        self._print_status(
+            f"{details} ({status})", self._security_protocol_output_category(probe)
+        )
+
+    def _output_negotiation_check_text(self, result: NegotiationCheckResult) -> None:
+        evidence = result.probe.note or result.probe.summary()
+        category = Out.OK if result.status in {"identified", "accepted"} else Out.TITLE
+        self._print_status(f"{evidence} ({result.status})", category)
 
     def _output_rdp_encryption_text(self, result: RDPEncryptionResult) -> None:
         self.ptprint("RDP security and encryption enumeration", Out.INFO)

@@ -239,7 +239,7 @@ class RDPCLIParserTests(unittest.TestCase):
 
 
 class RDPStructureTests(unittest.TestCase):
-    def test_public_entrypoint_and_discovery_expose_all_thirteen_tests(self):
+    def test_public_entrypoint_and_discovery_expose_all_eighteen_tests(self):
         self.assertIs(RDP, RDPMain)
         self.assertEqual(MODULES["rdp"][0], "ptsrvtester.protocols.rdp:RDP")
 
@@ -251,13 +251,15 @@ class RDPStructureTests(unittest.TestCase):
             sorted(discovered, key=lambda code: (discovered[code].order, code)),
             list(RDP_TEST_ORDER),
         )
-        self.assertEqual(len(discovered), 13)
-        self.assertEqual(len({entry.order for entry in discovered.values()}), 13)
+        self.assertEqual(len(discovered), 18)
+        self.assertEqual(len({entry.order for entry in discovered.values()}), 18)
 
-    def test_active_authentication_tests_are_explicit_only(self):
+    def test_active_and_targeted_tests_are_explicit_only(self):
         self.assertEqual(
             RDP_EXPLICIT_ONLY_TESTS,
-            frozenset({"AUTHMETHODS", "USERENUM", "BRUTEPROT", "RATELIMIT"}),
+            frozenset(
+                {"IDENTIFY", "EARLY", "AUTHMETHODS", "USERENUM", "BRUTE", "RATELIMIT", "RDSAAD", "RDSTLS"}
+            ),
         )
 
     def test_selection_accepts_list_and_comma_forms_with_alias_and_deduplication(self):
@@ -316,7 +318,7 @@ class RDPStructureTests(unittest.TestCase):
 
     def test_explicit_tests_named_alongside_all_are_selected_once(self):
         module = structure_main(
-            tests="ALL,USERENUM,AUTHMETHODS,BRUTEPROT,RATELIMIT,USERENUM"
+            tests="ALL,USERENUM,AUTHMETHODS,BRUTE,RATELIMIT,IDENTIFY,EARLY,RDSAAD,RDSTLS,USERENUM"
         )
 
         selected = module._select_codes(module._discover_modules())
@@ -326,7 +328,8 @@ class RDPStructureTests(unittest.TestCase):
         ]
         self.assertEqual(
             selected,
-            implicit + ["USERENUM", "AUTHMETHODS", "BRUTEPROT", "RATELIMIT"],
+            implicit
+            + ["USERENUM", "AUTHMETHODS", "BRUTE", "IDENTIFY", "EARLY", "RDSAAD", "RDSTLS", "RATELIMIT"],
         )
         for code in RDP_EXPLICIT_ONLY_TESTS:
             self.assertEqual(selected.count(code), 1)

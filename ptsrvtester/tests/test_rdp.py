@@ -2365,9 +2365,7 @@ class RDPEncryptionOutputTests(unittest.TestCase):
         self.assertIn("Server protocol version: RDP 5.0-8.1 family", output)
 
     def test_output_distinguishes_tls_without_nla_from_tls_transport(self):
-        module = bare_rdp()
-        module.use_json = False
-        module.args = SimpleNamespace(debug=False, json=False)
+        module = RDP(rdp_args(), Mock())
         module.ptprint = Mock()
         module._negotiate = Mock(
             side_effect=lambda name, protocol: probe(name, protocol, failure=5)

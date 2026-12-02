@@ -128,11 +128,11 @@ class ServerConnection():
                 output.error_info = "No supported dialects found"
                 return
 
-            self.ctx.debug("Found` supported dialects")
+            self.ctx.debug(f"Found {len(nm_dialects)} supported dialects")
 
             for dialect in nm_dialects:
                 output.open_dialects[self.nm_to_std[dialect]] = True
-            preferred_dialect = nm_dialects[0]
+            preferred_dialect = self.nm_to_std[nm_dialects[0]]
 
         self.ctx.debug("Communicating with server")
         try:
@@ -141,7 +141,7 @@ class ServerConnection():
                 remoteHost=ip,
                 sess_port=port,
                 # TODO: check if I might have to try more dialects than the first accepted
-                preferredDialect=preferred_dialect
+                preferredDialect=self.dial_str_converter(preferred_dialect),
                 # TODO: add option to choose custom dialect
                 timeout=timeout
             )

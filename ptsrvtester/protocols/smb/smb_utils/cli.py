@@ -63,3 +63,16 @@ ptsrvtester smb -h"""
         parser.add_argument(
             "-p", "--password", type=str, default="", required=False
         )
+        
+        dialects = [
+            "SMBv1",
+            "SMBv2.0",
+            "SMBv2.1",
+            "SMBv3.0",
+            "SMBv3.0.2",
+            "SMBv3.1.1",
+        ]
+        
+        parser.add_argument(
+            "-fd", "--force_dialect", type=str, default="", required=False, choices=dialects
+        )

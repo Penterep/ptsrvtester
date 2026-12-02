@@ -105,31 +105,34 @@ class ServerConnection():
         output = self.ctx.output
         output.has_ran = True
         ip, port = self.ctx.target
+        preferred_dialect = self.ctx.args.force_dialect
         
-        self.ctx.debug("Running nmap scan to determine supported dialects")
-        nm_dialects = []
-        nm = nmap.PortScanner()
-        try:
-            nm.scan(str(ip), str(port), "--script smb-protocols")
-            output.nmap_status = str(nm[ip]['tcp'][port]['state'])
-            nm_dialects = str(nm._scan_result['scan'][ip]['hostscript'][0]['output']).split("\n    ")[1:]
+        if preferred_dialect == "":
+            self.ctx.debug("Running nmap scan to determine supported dialects")
+            nm_dialects = []
+            nm = nmap.PortScanner()
+            try:
+                nm.scan(str(ip), str(port), "--script smb-protocols")
+                output.nmap_status = str(nm[ip]['tcp'][port]['state'])
+                nm_dialects = str(nm._scan_result['scan'][ip]['hostscript'][0]['output']).split("\n    ")[1:]
 
-        except Exception as e:
-            self.ctx.debug("Ran into an error: " + str(e))
-            output.had_error = True
-            output.error_info = "error during dialect scan: " + str(e)
-            return
+            except Exception as e:
+                self.ctx.debug("Ran into an error: " + str(e))
+                output.had_error = True
+                output.error_info = "error during dialect scan: " + str(e)
+                return
 
-        if nm_dialects == []:
-            self.ctx.debug("No supported dialects found")
-            output.had_error = True
-            output.error_info = "No supported dialects found"
-            return
+            if nm_dialects == []:
+                self.ctx.debug("No supported dialects found")
+                output.had_error = True
+                output.error_info = "No supported dialects found"
+                return
 
-        self.ctx.debug("Found supported dialects")
+            self.ctx.debug("Found` supported dialects")
 
-        for dialect in nm_dialects:
-            output.open_dialects[self.nm_to_std[dialect]] = True
+            for dialect in nm_dialects:
+                output.open_dialects[self.nm_to_std[dialect]] = True
+            preferred_dialect = nm_dialects[0]
 
         self.ctx.debug("Communicating with server")
         try:
@@ -138,7 +141,7 @@ class ServerConnection():
                 remoteHost=ip,
                 sess_port=port,
                 # TODO: check if I might have to try more dialects than the first accepted
-                preferredDialect=self.dial_str_converter(nm_dialects[0]), # lowest accepted dialect
+                preferredDialect=preferred_dialect
                 # TODO: add option to choose custom dialect
                 timeout=timeout
             )

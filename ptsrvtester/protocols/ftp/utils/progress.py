@@ -138,6 +138,17 @@ class ThreadedProgress:
                 self._last_label = label
             self._paint_unlocked()
 
+    def emit_line(self, line: str) -> None:
+        """Print one finished line above the live bar."""
+        if not self.enabled:
+            print(line, flush=True)
+            return
+        with self._lock:
+            prefix = "\033[2K\r" if self._tty else ""
+            self._active = False
+            self._write(prefix + line + "\n")
+            self._paint_unlocked()
+
     def flush(self, output: PrintLock, *, repaint: bool = True) -> None:
         if not self.enabled:
             return

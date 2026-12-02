@@ -57,6 +57,6 @@ def run(ctx):
         e.results.path_enum = found
     except Exception as ex:
         e.results.path_enum_error = str(ex)
-        ctx.out(f"File enumeration failed: {ex}", "ERROR", indent=4)
+        ctx.out(f"File enumeration failed: {ex}", "ERROR", indent=0)
         return
     e._stream_path_enum_result()

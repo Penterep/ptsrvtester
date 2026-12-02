@@ -433,9 +433,16 @@ class FtpEngine:
             return
         indent = int(getattr(self, "_modes_vv_indent", 0) or 4)
         first, *rest = [line for line in text.splitlines() if line.strip()]
-        self._user_enum_trace(f"Receive: {first}", None, indent=indent)
-        for line in rest:
-            self._user_enum_trace(line, None, indent=indent)
+        lock = getattr(self, "_enumpath_lock", None)
+        if lock is None:
+            self._user_enum_trace(f"Receive: {first}", None, indent=indent)
+            for line in rest:
+                self._user_enum_trace(line, None, indent=indent)
+            return
+        with lock:
+            self._user_enum_trace(f"Receive: {first}", None, indent=indent)
+            for line in rest:
+                self._user_enum_trace(line, None, indent=indent)
 
     def _access_trace_session(self, ftp) -> None:
         """Print each real control command under the current section."""
@@ -831,7 +838,7 @@ class FtpEngine:
                 children.extend(
                     self._access_walk(ftp, child, depth_left - 1, use_file=False, seen=seen)
                 )
-        if getattr(self.args, "access_delete", False) and path != "/":
+        if getattr(self.args, "access_delete", False):
             try:
                 self._access_delete_dir(ftp, probe)
             except ftplib.all_errors as exc:
@@ -1022,6 +1029,37 @@ class FtpEngine:
         self._tprint(text, "TITLE", indent=4)
         self._modes_vv_indent = 8
 
+    def _eicar_section(self, title: str) -> None:
+        if self.use_json:
+            return
+        self._tprint(title, "INFO", indent=8)
+        sys.stdout.flush()
+
+    def _eicar_file_line(self, name: str, bullet: str) -> None:
+        if self.use_json:
+            return
+        self._tprint(name, bullet, indent=12)
+        self._eicar_streamed = True
+        sys.stdout.flush()
+
+    def _eicar_upload_bullet(self, row: FtpEicarRow) -> str:
+        if not row.stor_ok:
+            if self._ftp_text_is_unconfirmed(row.stor_error):
+                return "WARNING"
+            return "NOTVULN"
+        return "VULN"
+
+    def _eicar_delete_bullet(self, row: FtpEicarRow) -> str:
+        if not row.stor_ok:
+            if self._ftp_text_is_unconfirmed(row.stor_error):
+                return "WARNING"
+            return "NOTVULN"
+        if row.vanished_after_stor_suspected:
+            return "NOTVULN"
+        if row.retr_ok and row.retr_payload_match:
+            return "VULN"
+        return "WARNING"
+
     def _eicar_verdict(self, row: FtpEicarRow, *, indent: int = 8) -> None:
         if self.use_json:
             return
@@ -1196,8 +1234,6 @@ class FtpEngine:
     ) -> FtpEicarRow:
         """Upload one EICAR file. The wait, the check and the delete happen after every file is stored."""
         used_path = filename if directory == "/" else directory.rstrip("/") + "/" + filename
-        if not self.use_json and getattr(self.args, "debug", False):
-            self._tprint(filename, "TITLE", indent=8)
         self._modes_vv_indent = 12
         stor_cmd = "STOR " + filename
         try:
@@ -1233,8 +1269,6 @@ class FtpEngine:
         """After the shared wait, see whether this uploaded file is still the same bytes."""
         filename = (row.remote_path or "").rsplit("/", 1)[-1]
         delay = row.post_stor_delay_seconds
-        if not self.use_json:
-            self._tprint(filename, "TITLE", indent=8)
         self._modes_vv_indent = 12
         present, present_reply = self._eicar_file_present(ftp, filename)
         if present is not True:
@@ -1376,34 +1410,45 @@ class FtpEngine:
 
         rows: list[FtpEicarRow] = []
         stored: list[tuple[FtpEicarRow, bytes]] = []
+        ordered: list[FtpEicarRow] = []
+        self._eicar_section("Uploaded")
         for filename, payload in self._eicar_payloads():
             row = self._eicar_store_file(ftp, creds, delay, directory, filename, payload)
+            ordered.append(row)
+            self._eicar_file_line(filename, self._eicar_upload_bullet(row))
             if not row.stor_ok:
-                rows.append(row)
-                self._eicar_verdict(row, indent=12)
                 if row.stor_error and (
                     self._ftp_text_is_unconfirmed(row.stor_error) or not self._ftp_server_reply(row.stor_error)
                 ):
                     break
                 continue
             stored.append((row, payload))
+        checked_by_path: dict[str, FtpEicarRow] = {}
         if stored:
             time.sleep(max(0.0, delay))
-            checked: list[FtpEicarRow] = []
             for row, payload in stored:
-                checked.append(self._eicar_verify_stored(ftp, row, payload))
-                self._eicar_verdict(checked[-1], indent=12)
-            if getattr(self.args, "access_delete", False):
-                removed: list[FtpEicarRow] = []
-                for row in checked:
-                    name = (row.remote_path or "").rsplit("/", 1)[-1]
-                    delete_ok = bool(name) and self._eicar_delete_uploaded(ftp, name)
-                    removed.append(row._replace(
-                        delete_ok=delete_ok,
-                        delete_error=None if delete_ok else "delete failed",
-                    ))
-                checked = removed
-            rows.extend(checked)
+                checked_by_path[row.remote_path] = self._eicar_verify_stored(ftp, row, payload)
+        self._eicar_section("Deleted by antivirus")
+        checked: list[FtpEicarRow] = []
+        for row in ordered:
+            shown = checked_by_path.get(row.remote_path, row)
+            leaf = (shown.remote_path or "").rsplit("/", 1)[-1] or "EICAR"
+            self._eicar_file_line(leaf, self._eicar_delete_bullet(shown))
+            if row.stor_ok:
+                checked.append(shown)
+            else:
+                rows.append(shown)
+        if checked and getattr(self.args, "access_delete", False):
+            removed: list[FtpEicarRow] = []
+            for row in checked:
+                name = (row.remote_path or "").rsplit("/", 1)[-1]
+                delete_ok = bool(name) and self._eicar_delete_uploaded(ftp, name)
+                removed.append(row._replace(
+                    delete_ok=delete_ok,
+                    delete_error=None if delete_ok else "delete failed",
+                ))
+            checked = removed
+        rows.extend(checked)
         _close()
         return rows
 
@@ -1586,8 +1631,11 @@ class FtpEngine:
         payload: bytes,
     ) -> FtpDosProbeRow:
         if not self.use_json:
-            self._tprint(self._ftp_dos_title(probe_label, display_name), "TITLE")
-            self._tprint(display_name, "TEXT", indent=8)
+            title = self._ftp_dos_title(probe_label, display_name)
+            if getattr(self, "_dos_section", None) != title:
+                self._dos_section = title
+                self._tprint(title, "INFO", indent=8)
+                sys.stdout.flush()
             self._modes_vv_indent = 12
         o = self._ftp_stor_binary_timed(ftp, "STOR " + remote_filename, payload)
         confirmed: bool | None = None
@@ -1716,10 +1764,61 @@ class FtpEngine:
         note = "accepted" if not extra else "accepted, " + ", ".join(extra)
         return bullet, f"{base} ({note})"
 
+    def _zipxxe_accounts(self) -> list[Creds]:
+        """Anonymous first, then -u/-p, when both were requested. Same order as ACCESS."""
+        keys: set[tuple[str, str]] = set()
+        found: list[Creds] = []
+
+        def add(creds: Creds) -> None:
+            key = (creds.user, creds.passw or "")
+            if key in keys:
+                return
+            keys.add(key)
+            found.append(creds)
+
+        if self.results.anonymous or (
+            getattr(self.args, "anonymous", False) and self.results.anonymous is None
+        ):
+            add(Creds("anonymous", ""))
+        if self.results.creds:
+            for creds in self.results.creds:
+                add(creds)
+        for creds in getattr(self, "_zipxxe_direct", ()) or ():
+            add(creds)
+        return found
+
+    def _zipxxe_who(self, creds: Creds) -> None:
+        if self.use_json:
+            return
+        if creds.user.lower() == "anonymous":
+            text = "Anonymous access (user: anonymous)"
+        else:
+            text = f"Authorized access (user: {creds.user})"
+        self._tprint(text, "TITLE", indent=4)
+        self._dos_section = None
+
+    def _ftp_dos_file_bullet(self, r: FtpDosProbeRow) -> str:
+        """Same marks as EICAR: a stored payload is [✗], a refusal is [✓]."""
+        if r.timed_out:
+            return "VULN"
+        if r.blocked_by_policy:
+            return "NOTVULN"
+        if not r.stor_ok or r.background_processing_suspected:
+            return "WARNING"
+        return "VULN"
+
+    def _ftp_dos_show_file(self, r: FtpDosProbeRow) -> None:
+        title = self._ftp_dos_section_title(r)
+        if getattr(self, "_dos_section", None) != title:
+            self._dos_section = title
+            self._tprint(title, "INFO", indent=8)
+        self._tprint(r.remote_filename, self._ftp_dos_file_bullet(r), indent=12)
+        if r.delete_error:
+            self._tprint("Cleanup failed", "WARNING", indent=12)
+        sys.stdout.flush()
+
     def _ftp_dos_print_probe(self, r: FtpDosProbeRow, *, debug: bool) -> None:
-        """Section title, file name, then the server reply. -vv trace sits under the file name."""
-        self._tprint(self._ftp_dos_section_title(r), "TITLE")
-        self._tprint(r.remote_filename, "TEXT", indent=8)
+        """Section title, then the file name with a status bullet."""
         if debug:
             if r.timed_out:
                 recv = "timed out"
@@ -1736,16 +1835,10 @@ class FtpEngine:
                     self._dbg(f"DELE {r.remote_filename} → OK", indent=12)
                 elif r.delete_error:
                     self._dbg(f"DELE {r.remote_filename} → {self._snip(r.delete_error)}", indent=12)
-        bullet, text = self._ftp_dos_reply(r)
-        self._tprint(text, bullet, indent=12)
-        if r.delete_error:
-            self._tprint("Cleanup failed", "WARNING", indent=12)
+        self._ftp_dos_show_file(r)
 
     def _ftp_dos_print_verdict(self, r: FtpDosProbeRow) -> None:
-        bullet, text = self._ftp_dos_reply(r)
-        self._tprint(text, bullet, indent=12)
-        if r.delete_error:
-            self._tprint("Cleanup failed", "WARNING", indent=12)
+        self._ftp_dos_show_file(r)
 
     def _ftp_dos_emit_probe(self, r: FtpDosProbeRow) -> None:
         if self.use_json:
@@ -1787,15 +1880,19 @@ class FtpEngine:
         return None
 
     def _zipxxe_delete_uploaded(self, ftp, rows: list[FtpDosProbeRow]) -> list[FtpDosProbeRow]:
-        """With --delete, wait --delay after every upload, then remove the stored files."""
+        """With --delete, wait --delay and remove the stored files. Otherwise leave them."""
         if not getattr(self.args, "access_delete", False) or not any(r.stor_ok for r in rows):
             return rows
         try:
             time.sleep(self._configured_delay(30.0))
         except Exception:
             pass
+        if not self.use_json:
+            self._dos_section = "Deleted"
+            self._modes_vv_indent = 12
+            self._tprint("Deleted", "INFO", indent=8)
+            sys.stdout.flush()
         updated: list[FtpDosProbeRow] = []
-        failed = False
         for row in rows:
             if not row.stor_ok:
                 updated.append(row)
@@ -1803,12 +1900,15 @@ class FtpEngine:
             try:
                 ftp.delete(row.remote_filename)
             except ftplib.all_errors as exc:
-                failed = True
-                updated.append(row._replace(delete_ok=False, delete_error=str(exc).strip() or "delete failed"))
+                err = str(exc).strip() or "delete failed"
+                updated.append(row._replace(delete_ok=False, delete_error=err))
+                bullet = "WARNING" if self._ftp_text_is_unconfirmed(err) else "VULN"
             else:
                 updated.append(row._replace(delete_ok=True, delete_error=None))
-        if failed and not self.use_json:
-            self._tprint("Cleanup failed", "WARNING")
+                bullet = "VULN"
+            if not self.use_json:
+                self._tprint(row.remote_filename, bullet, indent=12)
+                sys.stdout.flush()
         return updated
 
     def test_ftp_processing_resilience_probes(self) -> FtpDosAuditResult:
@@ -1827,8 +1927,8 @@ class FtpEngine:
             modes.append("large")
         zip_mode = ",".join(modes)
         directory = self._access_norm_path(getattr(self.args, "access_path", "/") or "/")
-        creds = self._get_path_enum_creds()
-        if creds is None:
+        accounts = self._zipxxe_accounts()
+        if not accounts:
             self._dbg("DOS skipped: no credentials")
             return FtpDosAuditResult(
                 tmo,
@@ -1840,43 +1940,81 @@ class FtpEngine:
                 False,
             )
 
+        rows: list[FtpDosProbeRow] = []
+        try:
+            for index, creds in enumerate(accounts):
+                if index and not self.use_json:
+                    print()
+                rows.extend(self._zipxxe_probe_one_account(creds, tmo, directory, small, medium, large))
+        finally:
+            self._modes_vv_indent = None
+        probes_t = tuple(rows)
+        all_blocked = bool(probes_t) and all(r.blocked_by_policy for r in probes_t)
+        suspected = any(r.background_processing_suspected for r in probes_t)
+        if all_blocked:
+            suspected = False
+        nb = sum(1 for r in probes_t if r.blocked_by_policy)
+        nsus = sum(1 for r in probes_t if r.background_processing_suspected)
+        ntimeout = sum(1 for r in probes_t if r.timed_out)
+        detail = (
+            f"{tmo}s cap per socket op; probes={zip_mode}; count={len(probes_t)}; "
+            f"policy_blocked={nb}; post_processing_signals={nsus}; STOR_timeouts={ntimeout}."
+        )
+        creds_user = ", ".join(dict.fromkeys(c.user for c in accounts))
+        return FtpDosAuditResult(tmo, zip_mode, creds_user, probes_t, detail, suspected, all_blocked)
+
+    def _zipxxe_probe_one_account(
+        self,
+        creds: Creds,
+        tmo: float,
+        directory: str,
+        small: bool,
+        medium: bool,
+        large: bool,
+    ) -> list[FtpDosProbeRow]:
+        """One login. A refused upload does not stop the next account."""
         live = not self.use_json
         if live:
             self._modes_vv_indent = 8
+
+        def stop(msg: str) -> list[FtpDosProbeRow]:
+            self._zipxxe_who(creds)
+            if not self.use_json:
+                self._tprint(msg, "WARNING")
+            self._dos_probes_emitted = True
+            return []
+
         try:
             ftp = self.connect(trace=live)
         except OSError as exc:
-            self._modes_vv_indent = None
-            return FtpDosAuditResult(tmo, zip_mode, creds.user, tuple(), self._snip(str(exc)) or "Could not connect.", False, False)
+            return stop(self._snip(str(exc)) or "Could not connect.")
         if live:
             self._access_trace_session(ftp)
         try:
             try:
                 ftp.login(creds.user, creds.passw)
             except Exception as exc:
-                return FtpDosAuditResult(
-                    tmo,
-                    zip_mode,
-                    creds.user,
-                    tuple(),
-                    str(exc).strip() or "Login failed.",
-                    False,
-                    False,
-                )
+                if creds.user.lower() == "anonymous" and self.results.anonymous is None:
+                    self.results.anonymous = False
+                return stop(str(exc).strip() or "Login failed.")
+            if creds.user.lower() == "anonymous":
+                if self.results.anonymous is None:
+                    self.results.anonymous = True
+            else:
+                if self.results.creds is None:
+                    self.results.creds = set()
+                self.results.creds.add(creds)
+            self._zipxxe_who(creds)
             if getattr(ftp, "sock", None) is not None:
                 ftp.sock.settimeout(tmo)
             try:
                 ftp.cwd(directory)
             except ftplib.all_errors as exc:
-                return FtpDosAuditResult(
-                    tmo,
-                    zip_mode,
-                    creds.user,
-                    tuple(),
-                    str(exc).strip() or "Could not enter the directory.",
-                    False,
-                    False,
-                )
+                msg = str(exc).strip() or "Could not enter the directory."
+                if not self.use_json:
+                    self._tprint(msg, "WARNING")
+                self._dos_probes_emitted = True
+                return []
 
             writable = self._zipxxe_write_probe(ftp)
             if writable is not True:
@@ -1884,7 +2022,7 @@ class FtpEngine:
                 if not self.use_json:
                     self._tprint(msg, "WARNING")
                 self._dos_probes_emitted = True
-                return FtpDosAuditResult(tmo, zip_mode, creds.user, tuple(), msg, False, False)
+                return []
 
             jobs: list[tuple[str, str, bytes]] = [
                 ("billion_laughs.xml (XML DoS)", "billion_laughs.xml", BILLION_LAUGHS_XML.encode("utf-8")),
@@ -1908,25 +2046,11 @@ class FtpEngine:
                         payload=payload,
                     )
                 )
-            rows = self._zipxxe_delete_uploaded(ftp, rows)
-            probes_t = tuple(rows)
-            all_blocked = bool(probes_t) and all(r.blocked_by_policy for r in probes_t)
-            suspected = any(r.background_processing_suspected for r in probes_t)
-            if all_blocked:
-                suspected = False
-            nb = sum(1 for r in probes_t if r.blocked_by_policy)
-            nsus = sum(1 for r in probes_t if r.background_processing_suspected)
-            ntimeout = sum(1 for r in probes_t if r.timed_out)
-            detail = (
-                f"{tmo}s cap per socket op; probes={zip_mode}; count={len(probes_t)}; "
-                f"policy_blocked={nb}; post_processing_signals={nsus}; STOR_timeouts={ntimeout}."
-            )
-            return FtpDosAuditResult(tmo, zip_mode, creds.user, probes_t, detail, suspected, all_blocked)
+            return self._zipxxe_delete_uploaded(ftp, rows)
         finally:
             ftp.sendcmd = getattr(ftp, "_access_raw_sendcmd", ftp.sendcmd)
             ftp.putcmd = getattr(ftp, "_access_raw_putcmd", ftp.putcmd)
             ftp.voidresp = getattr(ftp, "_access_raw_voidresp", ftp.voidresp)
-            self._modes_vv_indent = None
             try:
                 ftp.quit()
             except Exception:
@@ -2127,7 +2251,8 @@ class FtpEngine:
 
     def _enum_login_directory(self, creds: Creds) -> list[PathEnumResult]:
         """Write/delete once in the start directory."""
-        ftp = self.connect()
+        ftp = self.connect(trace=True)
+        self._access_trace_session(ftp)
         notes: list[str] = []
         rows: list[PathEnumResult] = []
         try:
@@ -2305,6 +2430,7 @@ class FtpEngine:
             return
         shown = self._chroot_norm_pwd(path)
         self.out(f"File enumeration in {shown} directory", "INFO", colortext=True)
+        sys.stdout.flush()
 
     def _fileenum_print_name(self, row: PathEnumResult, indent: int) -> None:
         if self.use_json:
@@ -2315,7 +2441,18 @@ class FtpEngine:
             color = "TITLE"
         else:
             color = "TEXT"
-        print(" " * indent + get_colored_text(self._fileenum_leaf(row.path), color), flush=True)
+        shown = getattr(self, "_fileenum_shown", None)
+        if shown is not None:
+            with self._enumpath_lock:
+                if row.path in shown:
+                    return
+                shown.add(row.path)
+        line = " " * indent + get_colored_text(self._fileenum_leaf(row.path), color)
+        progress = getattr(self, "_enum_progress", None)
+        if progress is not None and progress.enabled:
+            progress.emit_line(line)
+        else:
+            print(line, flush=True)
         if row.cleanup_failed:
             self._tprint("Cleanup failed", "WARNING", indent=indent)
         self._enumpath_streamed = True
@@ -2323,7 +2460,8 @@ class FtpEngine:
     def _path_enum_worker(self, chunk: list[str], creds: Creds, depth: int) -> list[PathEnumResult]:
         """One connection. Names from the start directory, then CDUP back."""
         results: list[PathEnumResult] = []
-        ftp = self.connect()
+        ftp = self.connect(trace=True)
+        self._access_trace_session(ftp)
         try:
             user, secret = self._fileenum_login_secret(creds)
             ftp.login(user, secret)
@@ -2462,11 +2600,16 @@ class FtpEngine:
 
         def keep(row: PathEnumResult) -> None:
             out.append(row)
+            if getattr(self, "_fileenum_live", False):
+                self._fileenum_print_name(row, int(getattr(self, "_fileenum_indent", 4)))
             progress = getattr(self, "_enum_progress", None)
-            if descend and row.is_directory and recurse and depth_left > 0:
+            if descend and row.is_directory and recurse and depth_left > 1:
                 if progress is not None:
                     progress.add_total(len(all_names) * per_name)
+                saved = int(getattr(self, "_fileenum_indent", 4))
+                self._fileenum_indent = saved + 4
                 self._fileenum_scan(ftp, row.path, all_names, depth_left - 1, out, descend=True)
+                self._fileenum_indent = saved
             if row.is_directory:
                 back: list[str] = []
                 if progress is not None:
@@ -2495,6 +2638,8 @@ class FtpEngine:
                     keep(hit)
                 else:
                     out.append(hit)
+                    if getattr(self, "_fileenum_live", False):
+                        self._fileenum_print_name(hit, int(getattr(self, "_fileenum_indent", 4)))
 
     def _fileenum_collect(self, creds: Creds, here: str) -> list[PathEnumResult]:
         """Every wordlist hit in one directory. Recursion is done by the caller."""
@@ -2504,7 +2649,7 @@ class FtpEngine:
         per_name = 1 if not extensions else len(extensions)
         threads = 1 if getattr(self, "_fileenum_tree", False) else max(1, int(getattr(self.args, "threads", None) or 5))
         total = len(names) * per_name
-        progress = ThreadedProgress(total, enabled=not self.use_json and not getattr(self, "_fileenum_tree", False))
+        progress = ThreadedProgress(total, enabled=not self.use_json)
         self._enum_progress = progress
         try:
             if names:
@@ -2537,14 +2682,14 @@ class FtpEngine:
             self._enum_progress = None
 
     def _fileenum_sections(self, creds: Creds, here: str, depth_left: int, out: list[PathEnumResult]) -> None:
-        """One heading per directory, then the same search inside each directory that was found."""
+        """Heading first, then each hit as it is found. Children start only after this directory."""
+        self._fileenum_heading(here)
+        self._fileenum_indent = 4
+        self._fileenum_live = True
         found = self._fileenum_collect(creds, here)
-        if found:
-            self._fileenum_heading(here)
-            for row in found:
-                self._fileenum_print_name(row, 4)
-                out.append(row)
-        if self._fileenum_recurse and depth_left > 0:
+        self._fileenum_live = False
+        out.extend(found)
+        if self._fileenum_recurse and depth_left > 1:
             for row in found:
                 if row.is_directory:
                     self._fileenum_sections(creds, row.path, depth_left - 1, out)
@@ -2560,20 +2705,13 @@ class FtpEngine:
         root: bool = False,
     ) -> None:
         """Print names as they are found. A directory's contents are indented under its name."""
+        del root
         try:
             ftp.cwd(here)
         except ftplib.Error:
             return
-        found: list[PathEnumResult] = []
-        self._fileenum_scan(ftp, here, list(self._fileenum_names), depth_left, found, descend=False)
-        found = self._fileenum_sort(found)
-        if root and found:
-            self._fileenum_heading(here)
-        for row in found:
-            self._fileenum_print_name(row, indent)
-            out.append(row)
-            if row.is_directory and self._fileenum_recurse and depth_left > 0:
-                self._fileenum_tree_walk(ftp, row.path, depth_left - 1, indent + 4, out)
+        self._fileenum_indent = indent
+        self._fileenum_scan(ftp, here, list(self._fileenum_names), depth_left, out, descend=True)
 
     def path_enumeration(self, creds: Creds, names: list[str], depth: int) -> list[PathEnumResult]:
         """Wordlist names in --path. -r lists each directory, --tree indents one tree."""
@@ -2592,6 +2730,9 @@ class FtpEngine:
         self._enum_visited = set()
         self._enum_tls = threading.local()
         self._enum_progress = None
+        self._fileenum_shown = set()
+        self._fileenum_live = False
+        self._fileenum_indent = 4
         here = self._fileenum_prepare_start(creds)
         if here is None:
             return []
@@ -2602,24 +2743,38 @@ class FtpEngine:
             f"recurse={self._fileenum_recurse}, tree={tree}, depth={depth}, start={here}"
         )
         if tree:
-            ftp = self.connect()
+            per_name = 1 if not extensions else len(extensions)
+            progress = ThreadedProgress(len(names) * per_name, enabled=not self.use_json)
+            self._enum_progress = progress
+            self._fileenum_live = True
+            self._fileenum_heading(here)
+            ftp = None
             try:
+                ftp = self.connect(trace=True)
+                self._access_trace_session(ftp)
+                if names:
+                    progress.kickoff(self._fileenum_label(names[0]))
                 user, secret = self._fileenum_login_secret(creds)
                 ftp.login(user, secret)
                 self._fileenum_binary(ftp)
                 self._fileenum_tree_walk(ftp, here, depth, 4, out, root=True)
             finally:
-                try:
-                    ftp.close()
-                except Exception:
-                    pass
+                progress.finalize()
+                self._enum_progress = None
+                self._fileenum_live = False
+                if ftp is not None:
+                    try:
+                        ftp.close()
+                    except Exception:
+                        pass
             return out
         self._fileenum_sections(creds, here, depth, out)
         return out
 
     def _fileenum_prepare_start(self, creds: Creds) -> str | None:
         """Log in, switch to binary, and enter --path. None when that directory cannot be entered."""
-        ftp = self.connect()
+        ftp = self.connect(trace=True)
+        self._access_trace_session(ftp)
         try:
             user, secret = self._fileenum_login_secret(creds)
             ftp.login(user, secret)
@@ -2700,6 +2855,14 @@ class FtpEngine:
 
     def _ftp_vv_io(self, send: str | None, recv, output=None) -> None:
         """Real FTP line. Logged always; printed on ``-vv`` above the progress bar."""
+        lock = getattr(self, "_enumpath_lock", None)
+        if lock is None:
+            self._ftp_vv_write(send, recv, output)
+            return
+        with lock:
+            self._ftp_vv_write(send, recv, output)
+
+    def _ftp_vv_write(self, send: str | None, recv, output=None) -> None:
         cap = getattr(self, "_encryption_capture", None)
         if cap is not None:
             if send:
@@ -3445,7 +3608,7 @@ class FtpEngine:
         try:
             listener.bind((local_ip, 0))
             listener.listen(1)
-            listener.settimeout(10)
+            listener.settimeout(5)
             port = listener.getsockname()[1]
             if extended:
                 command = f"EPRT |{2 if ':' in local_ip else 1}|{local_ip}|{port}|"
@@ -9462,13 +9625,19 @@ class FtpEngine:
                 for p in path_list
             ]
             properties.update({"pathEnum": path_enum_json})
-            found_paths = [p.path for p in path_list if p.exists]
+            found_paths: list[str] = []
+            seen_paths: set[str] = set()
+            for row in path_list:
+                if not row.exists or row.path in seen_paths:
+                    continue
+                seen_paths.add(row.path)
+                found_paths.append(row.path)
             if found_paths:
+                ptjsonlib.add_nodes(ptjsonlib.parse_paths2nodes(found_paths))
                 deferred_vulns.append(
                     {
                         "vuln_code": VULNS.Wordlist.value,
-                        "vuln_request": "Wordlist CWD / SIZE",
-                        "vuln_response": "; ".join(found_paths[:12]),
+                        "poc": "\r\n".join(found_paths),
                     }
                 )
 

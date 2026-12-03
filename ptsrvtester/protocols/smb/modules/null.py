@@ -23,5 +23,5 @@ def run(ctx: ModuleContext) -> None:
         msg = "Could not establish"
     else:
         category = "INFO"
-        msg = "Not tested"
+        msg = "Something went wrong / Not tested"
     ctx.out(f"NULL session:            {msg}", category, indent=4)

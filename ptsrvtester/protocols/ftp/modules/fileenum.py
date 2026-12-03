@@ -37,9 +37,15 @@ def run(ctx):
         return
     try:
         names = load_paths_wordlist(ctx.args)
-        raw_depth = getattr(ctx.args, "enum_depth", None)
-        depth = 5 if raw_depth is None else int(raw_depth)
-        found: list = []
+    except Exception as ex:
+        e.results.path_enum_error = str(ex)
+        ctx.out(f"File enumeration failed: {ex}", "ERROR", indent=0)
+        return
+    raw_depth = getattr(ctx.args, "enum_depth", None)
+    depth = 5 if raw_depth is None else int(raw_depth)
+    found: list = []
+    e._fileenum_payloads = 0
+    try:
         for index, creds in enumerate(accounts):
             if index and not e.use_json:
                 print()
@@ -57,6 +63,8 @@ def run(ctx):
         e.results.path_enum = found
     except Exception as ex:
         e.results.path_enum_error = str(ex)
+        e._fileenum_write_log(found, words=len(names))
         ctx.out(f"File enumeration failed: {ex}", "ERROR", indent=0)
         return
+    e._fileenum_write_log(found, words=len(names))
     e._stream_path_enum_result()

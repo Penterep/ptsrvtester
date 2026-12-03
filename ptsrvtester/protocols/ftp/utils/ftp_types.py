@@ -484,6 +484,7 @@ class PathEnumResult:
     deletable: bool = False
     cleanup_failed: bool = False
     login_directory: bool = False
+    proof: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass

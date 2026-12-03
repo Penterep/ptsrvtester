@@ -10,8 +10,12 @@ def _crlf(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
 
 
-def format_poc(*pairs: tuple[str, str]) -> str:
-    """Join Send/Receive exchanges. Empty sends are skipped."""
+def format_poc(*pairs: tuple[str, str], mark_last: bool = True) -> str:
+    """Join Send/Receive exchanges. Empty sends are skipped.
+
+    ``mark_last`` wraps the last one-line reply in ``**``. FILEENUM turns this
+    off because the bold text there is the found name, not the reply.
+    """
     usable = [(send, recv) for send, recv in pairs if send]
     blocks: list[str] = []
     last = len(usable) - 1
@@ -21,7 +25,7 @@ def format_poc(*pairs: tuple[str, str]) -> str:
             recv_s = "(no reply)"
         else:
             recv_s = str(recv).replace("\r\n", "\n").replace("\r", "\n")
-            if index == last and "**" not in recv_s and "\n" not in recv_s.strip("\n"):
+            if mark_last and index == last and "**" not in recv_s and "\n" not in recv_s.strip("\n"):
                 recv_s = f"**{recv_s.strip()}**"
             recv_s = recv_s.replace("\n", "\r\n")
         blocks.append(f"Send:\r\n{send_s}\r\n\r\nReceive:\r\n{recv_s}")

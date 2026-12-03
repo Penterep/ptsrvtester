@@ -12,7 +12,7 @@ def get_output(ctx: ModuleContext) -> SMBResults | None:
         ctx.out(f"IP address:              {ip}", "INFO", indent=4)
         ctx.out(f"Port:                    {port}", "INFO", indent=4)
         ran_now = True
-        ServerConnection(ctx).connect()
+        ServerConnection(ctx).run_tests()
 
     if output.had_error:
         ctx.out(f"Could not connect to server: {output.error_info}", "ERROR", indent=4, condition=ran_now)

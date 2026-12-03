@@ -97,11 +97,37 @@ class ServerConnection():
             return None
         return get_flag(source, mask)
 
-    def connect(self, timeout = 3) -> None:
+    def establish_connection(self, ip: str, port: int,
+                             preferred_dialect: str,
+                             timeout: int,
+                             output, test_context: str,
+                             write_err: bool = True) -> SMBConnection | None:
+        try:
+            smb_client = SMBConnection(
+                remoteName="*SMBSERVER",
+                remoteHost=ip,
+                sess_port=port,
+                # TODO: check if I might have to try more dialects than the first accepted
+                preferredDialect=self.dial_str_converter(preferred_dialect),
+                # TODO: add option to choose custom dialect
+                timeout=timeout
+            )
+        except Exception as e:
+            self.ctx.debug(f"Ran into an error during {test_context}: " + str(e))
+            if write_err:
+                output.had_error = True
+                output.error_info = f"error during {test_context}: " + str(e)
+            return None
+        return smb_client
+
+
+# NOTE: possibly could be more stealthy if the null and guest tests were opt in instead of automatic
+
+    def run_tests(self, timeout = 3) -> None:
         username, password = self.ctx.userpass
         empty_login: bool = username == password and username == ""
         output: SMBResults = SMBResults()
-        smb_client: SMBConnection
+        smb_client: SMBConnection | None
         output = self.ctx.output
         output.has_ran = True
         ip, port = self.ctx.target
@@ -135,30 +161,36 @@ class ServerConnection():
             preferred_dialect = self.nm_to_std[nm_dialects[0]]
 
         self.ctx.debug("Communicating with server")
-        try:
-            smb_client = SMBConnection(
-                remoteName="*SMBSERVER",
-                remoteHost=ip,
-                sess_port=port,
-                # TODO: check if I might have to try more dialects than the first accepted
-                preferredDialect=self.dial_str_converter(preferred_dialect),
-                # TODO: add option to choose custom dialect
-                timeout=timeout
-            )
+        self.ctx.debug("Trying to establish NULL session")
 
-            if self.login(smb_client, username, password) or (not empty_login and self.login(smb_client, "", "")):
+        if not empty_login:
+            smb_client = self.establish_connection(ip, port, preferred_dialect, timeout, output, "NULL session scan", False)
+            if smb_client:
+                if self.login(smb_client, "", ""):
+                    output.null_session = True
+                    self.ctx.debug("NULL session established!")
+                    output.null_shares = enumerate_shares(smb_client)
+                    if output.null_shares["status"] in ["partial", "complete"]:
+                        self.ctx.debug("NULL session allows share enumeration!")
+                else:
+                    output.null_session = False
+                
+                smb_client.close()
+
+        self.ctx.debug("Trying to establish session with provided credentials")
+
+        smb_client = self.establish_connection(ip, port, preferred_dialect, timeout, output, "Scan with credentials")
+        if smb_client:
+            if self.login(smb_client, username, password):
                 output.successful_login = True
                 output.guest_session = bool(smb_client.isGuestSession())
                 output.shares = enumerate_shares(smb_client)
 
             smb_client.close()
-        except Exception as e:
-            self.ctx.debug("Ran into an error: " + str(e))
-            output.had_error = True
-            output.error_info = str(e) + " (main scan)"
+        else:
             return
         
-        self.ctx.debug("Server communication successful")
+        self.ctx.debug("Session established successfuly!")
         
         getters = {
             # "SMBServer_object":         smb_client.getSMBServer,
@@ -201,7 +233,6 @@ class ServerConnection():
                 security_mode, SMBv1Flags.NEGOTIATE_USER_SECURITY)
             output.uses_challenge_response = self._read_flag(
                 security_mode, SMBv1Flags.NEGOTIATE_ENCRYPT_PASSWORDS)
-            output.null_session = output.successful_login
 
             self.ctx.debug(f"user_level_auth = {output.user_level_auth}")
             self.ctx.debug(f"uses_challenge_response = {output.uses_challenge_response}")

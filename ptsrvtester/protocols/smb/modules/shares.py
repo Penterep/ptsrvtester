@@ -39,29 +39,74 @@ def run(ctx: ModuleContext) -> None:
     if output is None:
         return
     
-    if output.shares is None:
-        ctx.out("Server doesn't allow share enumeration", "INFO", indent=4)
+    # TODO: test if null share enumeration prints correctly
+    
+    if not output.null_shares or output.null_shares["status"] in ["error", "denied"]:
+        ctx.out("Could not enumerate any shares through NULL session", "OK", indent=4)
+    else:
+        ctx.out("Information gathered using NULL session:", "VULN")
+        
+        status = output.null_shares["status"]
+        reason = output.null_shares["reason"]
+        error = output.null_shares["error"]
+
+        ctx.out("Retrieved all accessible shares", "INFO", indent=8,
+                condition=(status == "complete"))
+        ctx.out(
+            f"Could not retrieve all shares: {reason}"
+            + (f" ({error})" if error is not None else ""),
+            "WARNING", indent=8, condition=(status == "partial"),
+        )
+        
+        ctx.out(f"Pages found: {output.shares["pages"]}", "INFO", indent=8)
+        
+        # Table formatting
+        shares = output.null_shares["shares"]
+        numwidth = max(2, len(str(len(shares))))
+        namewidth = max((len(share["name"]) for share in shares), default=5)
+        typewidth = max((len(share["type_name"]) for share in shares), default=4)
+
+        if shares:
+            header = (
+                f"{'':<{numwidth + 3}}"
+                f"{'SHARE':<{namewidth}}   "
+                f"{'TYPE':<{typewidth}}   REMARK"
+            )
+            ctx.out(header, "INFO", indent=8)
+
+        for num, page in enumerate(shares):
+            num = f"{(num+1):0{numwidth}d}"
+            name = f"{page['name']:<{namewidth}}"
+            share_type = f"{page['type_name']:<{typewidth}}"
+            ctx.out(f"[{num}] {name}   {share_type}   {page['remark']}", "INFO", indent=8)
+
+    # =======================================================================================
+    
+    if not output.shares:
+        ctx.out("Could not enumerate any shares through credentials", "OK", indent=4)
         return
+    
+    ctx.out("Information gathered using provided credentials:", "VULN", indent=4)
     
     status = output.shares["status"]
     reason = output.shares["reason"]
     error = output.shares["error"]
 
-    ctx.out("Retrieved all accessible shares", "OK", indent=4,
+    ctx.out("Retrieved all accessible shares", "INFO", indent=8,
             condition=(status == "complete"))
     ctx.out(
         f"Could not retrieve all shares: {reason}"
         + (f" ({error})" if error is not None else ""),
-        "WARNING", indent=4, condition=(status == "partial"),
+        "WARNING", indent=8, condition=(status == "partial"),
     )
     if status in ["error", "denied"]:
-        ctx.out(f"Server denied share enumeration: {reason}", "WARNING", indent=4,
+        ctx.out(f"Server denied share enumeration: {reason}", "OK", indent=8,
                 condition=(status == "denied"))
-        ctx.out(f"Share enumeration failed: {error}", "ERROR", indent=4,
+        ctx.out(f"Share enumeration failed: {error}", "ERROR", indent=8,
                 condition=(status == "error"))
         return
     
-    ctx.out(f"Pages found: {output.shares["pages"]}", "INFO", indent=4)
+    ctx.out(f"Pages found: {output.shares["pages"]}", "INFO", indent=8)
     
     # Table formatting
     shares = output.shares["shares"]
@@ -75,10 +120,12 @@ def run(ctx: ModuleContext) -> None:
             f"{'SHARE':<{namewidth}}   "
             f"{'TYPE':<{typewidth}}   REMARK"
         )
-        ctx.out(header, "INFO", indent=4)
+        ctx.out(header, "INFO", indent=8)
 
     for num, page in enumerate(shares):
         num = f"{(num+1):0{numwidth}d}"
         name = f"{page['name']:<{namewidth}}"
         share_type = f"{page['type_name']:<{typewidth}}"
-        ctx.out(f"[{num}] {name}   {share_type}   {page['remark']}", "INFO", indent=4)
+        ctx.out(f"[{num}] {name}   {share_type}   {page['remark']}", "INFO", indent=8)
+    
+    

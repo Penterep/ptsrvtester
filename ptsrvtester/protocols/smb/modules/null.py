@@ -17,7 +17,9 @@ def run(ctx: ModuleContext) -> None:
 
     if output.null_session is True:
         category = "VULN"
-        msg = "Allowed (possibly enables information gathering)"
+        msg = "Allowed (possibly vulnerable)"
+        if output.null_shares and output.null_shares["status"] in ["partial", "complete"]:
+            msg = "Allowed with share enumeration (very vulnerable)"
     elif output.null_session is False:
         category = "OK"
         msg = "Could not establish"

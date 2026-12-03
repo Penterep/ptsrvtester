@@ -18,7 +18,7 @@ def run(ctx: ModuleContext) -> None:
     if output.successful_login:
         if output.guest_session:
             category = "VULN"
-            msg = "Allowed (possibly enables information gathering)"
+            msg = "Allowed (possibly vulnerable)"
         else:
             category = "OK"
             msg = "Could not establish"

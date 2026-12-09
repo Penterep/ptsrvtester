@@ -180,12 +180,13 @@ class ServerConnection():
             if empty_login:
                 smb_client.close()
                 return
-        smb_client.close()
+        if smb_client:
+            smb_client.close()
 
         # Connection using given credentials
         if not empty_login:
             self.ctx.debug("Trying to establish session with provided credentials")
-            smb_client = self.establish_connection(ip, port, preferred_dialect, timeout, output, "Scan with credentials")
+            smb_client = self.establish_connection(ip, port, preferred_dialect, timeout, output, "scan with credentials")
             if smb_client:
                 if self.login(smb_client, username, password):
                     output.successful_login = True

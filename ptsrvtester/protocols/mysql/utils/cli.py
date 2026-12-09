@@ -8,7 +8,7 @@ __all__ = ['MySQLArgs']
 
 MYSQL_TEST_GROUPS = [
     ("Enumeration", ["VERSION", "ENCRYPT", "DUMP_CREDS", "INTERESTING_COLUMNS", "SCHEMA_ENUM"]),
-    ("Users & Privileges", ["SUPERUSERS"])
+    ("Users & Privileges", ["SUPERUSERS", "PRIVILEGES"])
 ]
 
 # Per-test definitions:
@@ -92,6 +92,18 @@ MYSQL_TESTS: dict[str, dict] = {
             ["-u", "--username", "", "Username to authenticate as"],
             ["-p", "--password", "", "Password to authenticate with"],
             ["-s", "--system-schemas", "", "Include mysql, sys, information_schema, performance_schema in enumeration"]
+        ],
+    },
+    "PRIVILEGES": {
+        "desc": "MySQL privilege enumeration module",
+        "long": ["Query the MySQL server to enumerate privileges for users"],
+        "requires": [
+            ["-tg", "--target", "<host>", "Target IP[:PORT] or HOST[:PORT]"],
+        ],
+        "usage": ["-tg 192.168.1.1:3306"],
+        "mods": [
+            ["-u", "--username", "", "Username to authenticate as"],
+            ["-p", "--password", "", "Password to authenticate with"],
         ],
     },
 }

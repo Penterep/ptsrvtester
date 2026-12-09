@@ -89,13 +89,14 @@ class ModuleContext:
         self.verbose = bool(getattr(args, "debug", False))
         self.module_code = None                     # set by BaseMain._run_module
 
-    def out(self, string="", category="TEXT", *, colortext=False, indent=0, condition=None):
-        """Buffer one formatted line (printed by the main after the module finishes).
+    def out(self, string="", category="INFO", *, colortext=False, indent=4, condition=None,
+            end="\n", flush=False, clear_to_eol=False, newline_above=False, filehandle=False):
+        """Print one formatted line.
 
         Suppressed in JSON mode unless ``condition`` is given explicitly.
         """
         cond = (not self.json) if condition is None else condition
-        ptprint(string, category, cond, colortext=colortext, indent=indent)
+        ptprint(string, category, cond, end, flush, colortext, clear_to_eol, newline_above, filehandle, indent)
 
     def debug(self, string="", *, indent=4):
         """Verbose breadcrumb: record it in the JSON log AND print it under ``-vv``.
@@ -268,7 +269,7 @@ class BaseMain(BaseModule):
             chosen = [
                 code
                 for code, entry in discovered.items()
-                if getattr(entry.module, "__RUN_IN_ALL__", True)
+                if getattr(entry.module, "__RUN_IN_ALL__", True) or code in codes
             ]
         else:
             unknown = [c for c in codes if c not in discovered]
@@ -303,11 +304,11 @@ class BaseMain(BaseModule):
         entry = discovered[code]
         ctx = self._make_context(extras)
         ctx.module_code = code
-        ctx.out(entry.label, "INFO", colortext=True)
+        ctx.out(entry.label, "INFO", indent=0, colortext=True)
         try:
             entry.module.run(ctx)
         except Exception as e:
-            ctx.out(f"Error in module {code}: {e}", "ERROR")
+            ctx.out(f"Error in module {code}: {e}", "ERROR", indent=0)
 
     def _make_context(self, extras: dict) -> ModuleContext:
         ctx = ModuleContext(

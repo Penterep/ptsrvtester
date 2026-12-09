@@ -64,19 +64,21 @@ class ServerConnection():
         else:
             return None
 
-    def login(self, smb_client: SMBConnection, username: str, password: str) -> bool:
+    def login(self, smb_client: SMBConnection, username: str, password: str, log: bool = True) -> bool:
         anon = username == password and username == ""
-        if anon:
-            self.ctx.debug(f"Trying empty login")
-        else: 
-            self.ctx.debug(f"Trying login u:{username} p:{password}")
+        if log:
+            if anon:
+                self.ctx.debug(f"Trying empty login")
+            else: 
+                self.ctx.debug(f"Trying login u:{username} p:{password}")
 
         try:
             smb_client.login(username, password)
             self.ctx.debug("Successful NULL session login" if anon else f"Successful login on u:{username} p:{password}")
             return True
         except Exception as e:
-            self.ctx.debug(f"Login failed")
+            if log:
+                self.ctx.debug(f"Login failed")
         return False
     
     # Deprecated, keeping as reference
@@ -132,7 +134,8 @@ class ServerConnection():
         output.has_ran = True
         ip, port = self.ctx.target
         preferred_dialect = self.ctx.args.force_dialect
-        
+
+        # Nmap Dialect Scan
         if preferred_dialect == "":
             self.ctx.debug("Running nmap scan to determine supported dialects")
             nm_dialects = []
@@ -164,6 +167,7 @@ class ServerConnection():
         self.ctx.debug("Trying to establish NULL session")
 
         if not empty_login:
+            self.ctx.debug("Trying to establish NULL session")
             smb_client = self.establish_connection(ip, port, preferred_dialect, timeout, output, "NULL session scan", False)
             if smb_client:
                 if self.login(smb_client, "", ""):
@@ -177,8 +181,8 @@ class ServerConnection():
                 
                 smb_client.close()
 
+        # Connection using given credentials
         self.ctx.debug("Trying to establish session with provided credentials")
-
         smb_client = self.establish_connection(ip, port, preferred_dialect, timeout, output, "Scan with credentials")
         if smb_client:
             if self.login(smb_client, username, password):

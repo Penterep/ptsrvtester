@@ -122,6 +122,7 @@ class SMBResults:
             "SMBv3.1.1":    False,
         }
     successful_login: bool = False
+    successful_credentials: list[tuple] = []
     guest_session: bool = False
     v30_encryption: str = ""
     v311_encryption: str = ""

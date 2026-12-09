@@ -19,10 +19,11 @@ class SMBArgs(BaseArgs):
             ]},
             {"options": [
                 ["-h", "--help", "", "Prints this menu"],
-                ["-tg", "--target", "<target>", "IP[:PORT] or HOST[:PORT] (e.g. 127.0.0.1 or localhost:445); If PORT is left empty, 445 is default"],
+                ["-tg", "--target", "<target>", "IP[:PORT] or HOST[:PORT] (e.g. 127.0.0.1, localhost:445); default port is 445"],
                 ["-ts", "--tests", "<test>", "Comma-separated test codes (e.g. info,dialects) or ALL", "Options: info, dialects, security, signing, encryption, ntlmv2, login, null, guest, authlevel, challenge"],
                 ["-u", "--username", "<username>", "Username used for login attempt"],
                 ["-p", "--password", "<password>", "Password used for login attempt"],
+                ["-fd", "--force_dialect", "<dialect>", "Dialect to exclusively use when connecting", "Options: SMBv1, SMBv2.0, SMBv2.1, SMBv3.0, SMBv3.0.2, SMBv3.1.1"],
             ]},
         ]
 

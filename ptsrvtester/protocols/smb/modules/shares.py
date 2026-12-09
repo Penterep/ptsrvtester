@@ -44,7 +44,7 @@ def run(ctx: ModuleContext) -> None:
     if not output.null_shares or output.null_shares["status"] in ["error", "denied"]:
         ctx.out("Could not enumerate any shares through NULL session", "OK", indent=4)
     else:
-        ctx.out("Information gathered using NULL session:", "VULN")
+        ctx.out("Information gathered using NULL session:", "INFO")
         
         status = output.null_shares["status"]
         reason = output.null_shares["reason"]
@@ -68,7 +68,7 @@ def run(ctx: ModuleContext) -> None:
 
         if shares:
             header = (
-                f"{'':<{numwidth + 3}}"
+                f"{'':=<{numwidth + 3}}"
                 f"{'SHARE':<{namewidth}}   "
                 f"{'TYPE':<{typewidth}}   REMARK"
             )
@@ -86,7 +86,7 @@ def run(ctx: ModuleContext) -> None:
         ctx.out("Could not enumerate any shares through credentials", "OK", indent=4)
         return
     
-    ctx.out("Information gathered using provided credentials:", "VULN", indent=4)
+    ctx.out("Information gathered using provided credentials:", "INFO", indent=4)
     
     status = output.shares["status"]
     reason = output.shares["reason"]

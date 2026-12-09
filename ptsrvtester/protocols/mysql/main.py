@@ -49,5 +49,6 @@ class MySQL(BaseMain):
             "ip": self.target[0],
             "port": self.target[1],
             "username": getattr(self.args, "username", "root"),
-            "password": getattr(self.args, "password", None)
+            "password": getattr(self.args, "password", None),
+            "system_schemas": getattr(self.args, "system_schemas", None),
         }

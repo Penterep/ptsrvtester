@@ -1,4 +1,4 @@
-from ptsrvtester.protocols.mysql.utils.registry import create_mysql_connection
+from ptsrvtester.protocols.mysql.utils.registry import create_mysql_connection, get_columns, get_databases, get_tables
 
 
 __MODULELABEL__ = "MySQL interesting columns location module"
@@ -16,66 +16,19 @@ WHERE column_name LIKE '%password%'
 """
 
 
-def _get_databases(ctx, cursor) -> list[str]:
-    qry = "SHOW databases;"
-    ctx.debug(f"Executed query: {qry}")
-    cursor.execute(qry)
-    query_response = cursor.fetchall()
-    ctx.debug(f"Affected row count: {cursor.rowcount}")
-
-    if query_response:
-        return [db[0] for db in query_response if db[0] not in ["sys", "mysql", "information_schema", "performance_schema"]]
-
-    return []
-
-def _get_tables(ctx, cursor, database) -> dict:
-    qry = f"SHOW tables in {database}"
-    ctx.debug(f"Executed query: {qry}")
-    cursor.execute(qry)
-    query_response = cursor.fetchall()
-    ctx.debug(f"Affected row count: {cursor.rowcount}")
-
-    tables = {}
-
-    if query_response:
-        for table in query_response:
-            tables.update({table[0]: None})
-        return tables
-
-    return {}
-
-def _get_columns(ctx, cursor, db, table) -> list[str]:
-    query_manual = f"""
-    SHOW columns in {db}.{table} WHERE Field LIKE '%password%' 
-    or Field LIKE '%pass%'
-    or Field LIKE '%pwd%'
-    or Field LIKE '%secret%'
-    or Field LIKE '%token%'
-    """
-    ctx.debug(f"Executed query: {query_manual}")
-    cursor.execute(query_manual)
-    query_response = cursor.fetchall()
-    ctx.debug(f"Affected row count: {cursor.rowcount}")
-
-    if query_response:
-        return [column[0] for column in query_response]
-
-
-    return []
-
 def _probe(ctx, cursor):
-    if not (databases := _get_databases(ctx, cursor)):
+    if not (databases := get_databases(ctx, cursor)):
         ctx.out(f"Could not any non-default fetch databases", "OK", indent=4)
 
     found = False
     db_tables_dict = {}
 
     for db in databases:
-        db_tables_dict.update({db: _get_tables(ctx, cursor, db)})
+        db_tables_dict.update({db: get_tables(ctx, cursor, db)})
 
     for db, tables in db_tables_dict.items():
         for table_name in tables.keys():
-            interesting_columns = _get_columns(ctx, cursor, db, table_name)
+            interesting_columns = get_columns(ctx, cursor, db, table_name)
             if interesting_columns:
                 db_tables_dict[db][table_name] = interesting_columns
                 found = True

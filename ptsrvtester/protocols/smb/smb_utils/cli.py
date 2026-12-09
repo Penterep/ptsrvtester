@@ -22,7 +22,9 @@ class SMBArgs(BaseArgs):
                 ["-tg", "--target", "<target>", "IP[:PORT] or HOST[:PORT] (e.g. 127.0.0.1, localhost:445); default port is 445"],
                 ["-ts", "--tests", "<test>", "Comma-separated test codes (e.g. info,dialects) or ALL", "Options: info, dialects, security, signing, encryption, ntlmv2, login, null, guest, authlevel, challenge"],
                 ["-u", "--username", "<username>", "Username used for login attempt"],
+                ["-U", "--userfile", "<path>", "Username list used for bruteforce login", "PROVIDING IT WILL START A BRUTEFORCE ATTEMPT"],
                 ["-p", "--password", "<password>", "Password used for login attempt"],
+                ["-P", "--passfile", "<path>", "Password list used for bruteforce login", "PROVIDING IT WILL START A BRUTEFORCE ATTEMPT"],
                 ["-fd", "--force_dialect", "<dialect>", "Dialect to exclusively use when connecting", "Options: SMBv1, SMBv2.0, SMBv2.1, SMBv3.0, SMBv3.0.2, SMBv3.1.1"],
             ]},
         ]
@@ -63,6 +65,14 @@ ptsrvtester smb -h"""
 
         parser.add_argument(
             "-p", "--password", type=str, default="", required=False
+        )
+
+        parser.add_argument(
+            "-U", "--userfile", type=str, default="", required=False
+        )
+
+        parser.add_argument(
+            "-P", "--passfile", type=str, default="", required=False
         )
         
         dialects = [

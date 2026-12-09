@@ -82,15 +82,18 @@ class ServerConnection():
         return False
     
     # Deprecated, keeping as reference
-    def try_tree_connection(self, smb_client: SMBConnection, share = "IPC$") -> bool:
+    def try_tree_connection(self, smb_client: SMBConnection, share = "IPC$", do_debug = True) -> bool:
         # TODO: Add ability to connect to specific folder
-        self.ctx.debug(f"Attempting connection to: {share}")
+        if not do_debug:
+            self.ctx.debug(f"Attempting connection to: {share}")
         try:
             tree_id = smb_client.connectTree("IPC$")
-            self.ctx.debug(f"Tree connection success! Tree ID: {str(tree_id)}")
+            if not do_debug:
+                self.ctx.debug(f"Tree connection success! Tree ID: {str(tree_id)}")
             return True
         except Exception as e:
-            self.ctx.debug("Tree connection failed: " + str(e))
+            if not do_debug:
+                self.ctx.debug("Tree connection failed: " + str(e))
         return False
 
     @staticmethod
@@ -118,7 +121,7 @@ class ServerConnection():
             self.ctx.debug(f"Ran into an error during {test_context}: " + str(e))
             if write_err:
                 output.had_error = True
-                output.error_info = f"error during {test_context}: " + str(e)
+                output.error_info = f"Connection error during {test_context}: " + str(e)
             return None
         return smb_client
 

@@ -163,36 +163,35 @@ class ServerConnection():
                 output.open_dialects[self.nm_to_std[dialect]] = True
             preferred_dialect = self.nm_to_std[nm_dialects[0]]
 
-        self.ctx.debug("Communicating with server")
+        # Trying to establish NULL session
         self.ctx.debug("Trying to establish NULL session")
-
-        if not empty_login:
-            self.ctx.debug("Trying to establish NULL session")
-            smb_client = self.establish_connection(ip, port, preferred_dialect, timeout, output, "NULL session scan", False)
-            if smb_client:
-                if self.login(smb_client, "", ""):
-                    output.null_session = True
-                    self.ctx.debug("NULL session established!")
-                    output.null_shares = enumerate_shares(smb_client)
-                    if output.null_shares["status"] in ["partial", "complete"]:
-                        self.ctx.debug("NULL session allows share enumeration!")
-                else:
-                    output.null_session = False
-                
+        smb_client = self.establish_connection(ip, port, preferred_dialect, timeout, output, "NULL session scan", False)
+        if self.login(smb_client, "", ""):
+            output.null_session = True
+            self.ctx.debug("NULL session established!")
+            output.null_shares = enumerate_shares(smb_client)
+            if output.null_shares["status"] in ["partial", "complete"]:
+                self.ctx.debug("NULL session allows share enumeration!")
+        else:
+            output.null_session = False
+            if empty_login:
                 smb_client.close()
+                return
+        smb_client.close()
 
         # Connection using given credentials
-        self.ctx.debug("Trying to establish session with provided credentials")
-        smb_client = self.establish_connection(ip, port, preferred_dialect, timeout, output, "Scan with credentials")
-        if smb_client:
-            if self.login(smb_client, username, password):
-                output.successful_login = True
-                output.guest_session = bool(smb_client.isGuestSession())
-                output.shares = enumerate_shares(smb_client)
+        if not empty_login:
+            self.ctx.debug("Trying to establish session with provided credentials")
+            smb_client = self.establish_connection(ip, port, preferred_dialect, timeout, output, "Scan with credentials")
+            if smb_client:
+                if self.login(smb_client, username, password):
+                    output.successful_login = True
+                    output.guest_session = bool(smb_client.isGuestSession())
+                    output.shares = enumerate_shares(smb_client)
 
-            smb_client.close()
-        else:
-            return
+                smb_client.close()
+            else:
+                return
         
         self.ctx.debug("Session established successfuly!")
         

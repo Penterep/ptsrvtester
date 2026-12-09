@@ -83,7 +83,7 @@ def run(ctx: ModuleContext) -> None:
     # =======================================================================================
     
     if not output.shares:
-        ctx.out("Could not enumerate any shares through credentials", "OK", indent=4)
+        ctx.out("Could not enumerate any shares through credentials", "OK", indent=4, condition=ctx.userpass != ('', ''))
         return
     
     ctx.out("Information gathered using provided credentials:", "INFO", indent=4)

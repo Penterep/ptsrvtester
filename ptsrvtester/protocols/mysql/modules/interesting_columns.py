@@ -1,4 +1,4 @@
-from ptsrvtester.protocols.mysql.utils.registry import create_mysql_connection, get_columns, get_databases, get_tables
+from ptsrvtester.protocols.mysql.utils.registry import create_mysql_connection, get_databases, get_tables
 
 
 __MODULELABEL__ = "MySQL interesting columns location module"
@@ -16,6 +16,26 @@ WHERE column_name LIKE '%password%'
 """
 
 
+def get_interesting_columns(ctx, cursor, db, table) -> list[str]:
+    query_manual = f"""
+    SHOW columns in {db}.{table} WHERE Field LIKE '%password%' 
+    or Field LIKE '%pass%'
+    or Field LIKE '%pwd%'
+    or Field LIKE '%secret%'
+    or Field LIKE '%token%'
+    """
+    ctx.debug(f"Executed query: {query_manual}")
+    cursor.execute(query_manual)
+    query_response = cursor.fetchall()
+    ctx.debug(f"Affected row count: {cursor.rowcount}")
+
+    if query_response:
+        return [column[0] for column in query_response]
+
+
+    return []
+
+
 def _probe(ctx, cursor):
     if not (databases := get_databases(ctx, cursor)):
         ctx.out(f"Could not any non-default fetch databases", "OK", indent=4)
@@ -28,7 +48,7 @@ def _probe(ctx, cursor):
 
     for db, tables in db_tables_dict.items():
         for table_name in tables.keys():
-            interesting_columns = get_columns(ctx, cursor, db, table_name)
+            interesting_columns = get_interesting_columns(ctx, cursor, db, table_name)
             if interesting_columns:
                 db_tables_dict[db][table_name] = interesting_columns
                 found = True

@@ -7,7 +7,7 @@ __all__ = ['MySQLArgs']
 
 
 MYSQL_TEST_GROUPS = [
-    ("Enumeration", ["VERSION", "ENCRYPT", "DUMP_CREDS", "INTERESTING_COLUMNS"]),
+    ("Enumeration", ["VERSION", "ENCRYPT", "DUMP_CREDS", "INTERESTING_COLUMNS", "SCHEMA_ENUM"]),
     ("Users & Privileges", ["SUPERUSERS"])
 ]
 
@@ -79,6 +79,19 @@ MYSQL_TESTS: dict[str, dict] = {
         "mods": [
             ["-u", "--username", "", "Username to authenticate as"],
             ["-p", "--password", "", "Password to authenticate with"]
+        ],
+    },
+    "SCHEMA_ENUM": {
+        "desc": "MySQL schema enumeration module",
+        "long": ["Query the MySQL server to enumerate databases, their tables, and columns."],
+        "requires": [
+            ["-tg", "--target", "<host>", "Target IP[:PORT] or HOST[:PORT]"],
+        ],
+        "usage": ["-tg 192.168.1.1:3306"],
+        "mods": [
+            ["-u", "--username", "", "Username to authenticate as"],
+            ["-p", "--password", "", "Password to authenticate with"],
+            ["-s", "--system-schemas", "", "Include mysql, sys, information_schema, performance_schema in enumeration"]
         ],
     },
 }
@@ -194,4 +207,8 @@ class MySQLArgs(ArgsWithBruteforce):
 
         mysql_subparsers.add_argument("-u", "--username", type=str, help="Username to authenticate as")
         mysql_subparsers.add_argument("-p", "--password", type=str, help="Password to authenticate with")
+
+        schema_enum_group = mysql_subparsers.add_argument_group("schema_group", description="Schema enumeration module group")
+        schema_enum_group.add_argument("-s", "--system-schemas", help="Include system schemas in enumeration",
+                                       action="store_true")
 # endregion

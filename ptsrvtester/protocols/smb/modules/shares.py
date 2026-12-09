@@ -68,9 +68,9 @@ def run(ctx: ModuleContext) -> None:
 
         if shares:
             header = (
-                f"{'':=<{numwidth + 3}}"
-                f"{'SHARE':<{namewidth}}   "
-                f"{'TYPE':<{typewidth}}   REMARK"
+                f"{'':=<{numwidth + 2}} "
+                f"{'SHARE':=<{namewidth}}== "
+                f"{'TYPE':=<{typewidth}}== REMARK ======="
             )
             ctx.out(header, "INFO", indent=8)
 
@@ -113,12 +113,14 @@ def run(ctx: ModuleContext) -> None:
     numwidth = max(2, len(str(len(shares))))
     namewidth = max((len(share["name"]) for share in shares), default=5)
     typewidth = max((len(share["type_name"]) for share in shares), default=4)
+    remarkwidth = max((len(share["remark"]) for share in shares), default=10)
 
     if shares:
         header = (
-            f"{'':<{numwidth + 3}}"
-            f"{'SHARE':<{namewidth}}   "
-            f"{'TYPE':<{typewidth}}   REMARK"
+            f"{'':=<{numwidth + 2}}"
+            f"{' SHARE ':=<{namewidth + 3}}"
+            f"{' TYPE ':=<{typewidth + 3}}"
+            f"{' REMARK ':=<{remarkwidth + 1}}"
         )
         ctx.out(header, "INFO", indent=8)
 

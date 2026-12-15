@@ -39,12 +39,15 @@ def ensure_info(ctx, *, get_commands: bool = True):
     return e
 
 
-def ensure_creds(ctx) -> Creds | None:
+def ensure_creds(ctx, *, brute_users_wordlist: bool = True) -> Creds | None:
     """Populate results.anonymous / results.creds so engine helpers can resolve a login.
 
     - ``-A/--anonymous``: probe anonymous login (does not print ANON section)
     - ``-u/-p`` (or wordlists): attempt login(s) into ``results.creds``
     - Prior ANON / BRUTE modules: reuse their results
+
+    ``brute_users_wordlist=False`` keeps the ``-U/--users`` wordlist out of the login
+    brute (CHROOT uses ``-U`` for the list of target users, not for logging in).
     """
     e = eng(ctx)
     existing = e._get_path_enum_creds()
@@ -62,10 +65,11 @@ def ensure_creds(ctx) -> Creds | None:
             return Creds("anonymous", "")
 
     if check_if_brute(ctx.args) and not e.results.creds:
+        users_file = ctx.args.users if brute_users_wordlist else None
         creds = simple_bruteforce(
             e._try_login,
             ctx.args.user,
-            ctx.args.users,
+            users_file,
             ctx.args.password,
             ctx.args.passwords,
             ctx.args.spray,

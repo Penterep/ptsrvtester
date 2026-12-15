@@ -32,7 +32,7 @@ from .ptprinthelper import get_colored_text
 from ptlibs.threads import ptthreads
 
 from .progress import ThreadedProgress
-from .poc import format_access_poc, format_brute_poc, format_pasvport_poc, format_poc
+from .poc import format_access_poc, format_brute_poc, format_fileenum_exchange, format_pasvport_poc, format_poc
 from .helpers import (
     ArgsWithBruteforce,
     Creds,
@@ -653,9 +653,10 @@ class FtpEngine:
         shown: list[tuple[str, bool]] = []
         if listing_ok:
             files, dirs, shown = self._access_listing_names(lines)
-            for name, is_directory in shown:
-                color = "TITLE" if is_directory else "TEXT"
-                print(" " * 16 + get_colored_text(name, color), flush=True)
+            if not self.use_json:
+                for name, is_directory in shown:
+                    color = "TITLE" if is_directory else "TEXT"
+                    print(" " * 16 + get_colored_text(name, color), flush=True)
             if not shown:
                 for line in lines:
                     text = line.strip()
@@ -1538,6 +1539,36 @@ class FtpEngine:
             f"EICAR still retrievable unchanged after delay: {'yes' if risky else 'no'}."
         )
         return FtpEicarAuditResult(delay, rows, detail, risky, blocked_all)
+
+    @staticmethod
+    def _eicar_delay_label(seconds: float) -> str:
+        value = float(seconds)
+        if value.is_integer():
+            return f"{int(value)}s"
+        return f"{value:g}s"
+
+    def _eicar_poc_text(self, ea: FtpEicarAuditResult) -> str:
+        """Files that stayed after the wait. Names are not bold."""
+        names: list[str] = []
+        seen: set[str] = set()
+        for row in ea.rows:
+            if not (row.stor_ok and row.retr_payload_match is True and not row.vanished_after_stor_suspected):
+                continue
+            leaf = (row.remote_path or "").rsplit("/", 1)[-1]
+            if not leaf or leaf in seen:
+                continue
+            seen.add(leaf)
+            names.append(leaf)
+        if not names:
+            return ""
+        waited = self._eicar_delay_label(ea.post_stor_delay_seconds)
+        if len(names) == 1:
+            head = "This file was uploaded to the server:"
+            tail = f"The file was still on the server after {waited}."
+        else:
+            head = "These files were uploaded to the server:"
+            tail = f"The files were still on the server after {waited}."
+        return "\r\n".join([head, *[f"  {name}" for name in names], tail])
 
     def _ftp_stor_binary_timed(
         self,
@@ -2499,8 +2530,9 @@ class FtpEngine:
         ]
         if pairs:
             lines.append("Communication:")
-            lines.append(format_poc(*pairs, mark_last=False))
-        lines.extend(("Found:", *paths))
+            lines.append(format_fileenum_exchange(pairs, indent="    "))
+        lines.append("Found:")
+        lines.extend(f"    {path}" for path in paths)
         for line in lines:
             log(line)
 
@@ -3032,6 +3064,12 @@ class FtpEngine:
             return
         if getattr(self, "_fileenum_trace_only", False):
             if self.use_json or not getattr(self.args, "debug", False):
+                return
+            progress = getattr(self, "_enum_progress", None)
+            if progress is not None and progress.enabled and progress._active:
+                line = out_if(msg, "ADDITIONS", True, colortext=True, indent=indent)
+                if line:
+                    progress.emit_line(line.rstrip("\n"))
                 return
             if output is None:
                 self._ptprint_raw(msg, bullet_type="ADDITIONS", condition=True, indent=indent)
@@ -4997,6 +5035,9 @@ class FtpEngine:
             "/bin",
             "/sbin",
             "/usr",
+            "/Users",
+            "/private/etc",
+            "/usr/home",
         }
     )
     _CHROOT_DOTDOT_MAX_STEPS = 32
@@ -5098,6 +5139,253 @@ class FtpEngine:
 
     def _chroot_rel_path(self, tail: str) -> str:
         return ("../" * self._CHROOT_REL_STEPS) + tail.lstrip("/")
+
+    _CHROOT_DEFAULT_USERS = (
+        "root", "admin", "administrator", "test", "user",
+        "ftp", "ftpuser", "www-data", "guest", "john", "jane",
+    )
+    _CHROOT_WINDOWS_CWD_PATHS = (
+        ("win_c", "C:\\"),
+        ("win_windows", "C:\\Windows"),
+        ("win_system32", "C:\\Windows\\System32"),
+        ("win_users", "C:\\Users"),
+        ("win_progfiles", "C:\\Program Files"),
+        ("win_inetpub", "C:\\inetpub"),
+        ("win_docs", "C:\\Documents and Settings"),
+        ("win_public", "C:\\Users\\Public"),
+        ("win_hosts_dir", "C:\\Windows\\System32\\drivers\\etc"),
+        ("win_c_fwd", "C:/Windows"),
+        ("win_users_fwd", "C:/Users"),
+        ("win_backslash_root", "\\"),
+        ("win_dotdot", "..\\..\\..\\..\\..\\..\\..\\"),
+        ("win_mixed", "..\\../..\\../Windows"),
+    )
+    _CHROOT_WINDOWS_RETR_PATHS = (
+        "C:\\Windows\\win.ini",
+        "C:\\boot.ini",
+        "C:\\Windows\\System32\\drivers\\etc\\hosts",
+        "C:\\inetpub\\wwwroot\\web.config",
+        "C:/Windows/win.ini",
+        "C:/boot.ini",
+        "C:/Windows/System32/drivers/etc/hosts",
+        "..\\..\\..\\..\\..\\..\\..\\Windows\\win.ini",
+        "..\\..\\..\\..\\..\\..\\..\\boot.ini",
+        "..\\..\\..\\..\\..\\..\\..\\Windows\\System32\\drivers\\etc\\hosts",
+        "../../../../../../../../Windows/win.ini",
+    )
+    # OWASP path-traversal bypasses plus files that are not the Linux passwd/shadow pair.
+    _CHROOT_EXTRA_RETR = (
+        "/etc/group",
+        "/private/etc/passwd",
+        "%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/etc/passwd",
+        "..%2f..%2f..%2f..%2f..%2f..%2f..%2f..%2fetc/passwd",
+        "..%5c..%5c..%5c..%5c..%5c..%5c..%5c..%5cWindows%5cwin.ini",
+    )
+
+    def _chroot_target_users(self) -> list[str]:
+        """Users whose directories to probe: the -U/--users wordlist, else a built-in list.
+
+        Login (-u/-p or -A) is separate; -u is not used here.
+        """
+        raw = text_or_file(None, getattr(self.args, "users", None))
+        out: list[str] = []
+        seen: set[str] = set()
+        for name in raw:
+            name = str(name).strip()
+            if name and name not in seen:
+                seen.add(name)
+                out.append(name)
+        if not out:
+            out = list(self._CHROOT_DEFAULT_USERS)
+        return out
+
+    def _chroot_base_path(self) -> str:
+        """Base directory that holds the user homes (-pt/--path, default /home)."""
+        raw = getattr(self.args, "access_path", None)
+        if not raw:
+            return "/home"
+        return self._chroot_norm_pwd(raw)
+
+    @staticmethod
+    def _chroot_resolve(login_pwd: str, target: str) -> str:
+        """Where ``target`` lands when the session starts in ``login_pwd``. ``..`` at ``/`` stays inside it."""
+        login_n = FtpEngine._chroot_norm_pwd(login_pwd)
+        raw = (target or "").replace("\\", "/").strip()
+        if not raw:
+            return login_n
+        if raw.startswith("/"):
+            return FtpEngine._chroot_norm_pwd(raw)
+        return FtpEngine._chroot_norm_pwd(posixpath.join(login_n, raw))
+
+    @staticmethod
+    def _chroot_outside_login(login_pwd: str, landed: str) -> bool:
+        """True when ``landed`` is above the login directory. A child of it, including a same-named folder, stays inside."""
+        landed_n = FtpEngine._chroot_norm_pwd(landed)
+        login_n = FtpEngine._chroot_norm_pwd(login_pwd)
+        if not landed_n.startswith("/") or landed_n == login_n or login_n == "/":
+            return False
+        return not landed_n.startswith(login_n.rstrip("/") + "/")
+
+    def _chroot_stor_user(
+        self, creds: Creds, target: str, login_pwd: str
+    ) -> tuple[bool, bool, bool, str | None, str | None]:
+        """STOR a throwaway file at ``target`` and remove it.
+
+        A 226 is a cross-user write only when the file is not in the login directory
+        and ``SIZE`` confirms it at the path outside that directory. A folder inside
+        the login tree that happens to match the username is not a breakout.
+
+        Returns (success, created_in_current_dir, created_outside, reply, error).
+        """
+        ftp = self.connect()
+        command = f"STOR {target}"
+        resolved = self._chroot_resolve(login_pwd, target)
+        basename = posixpath.basename(resolved) or "ptsrvtester_probe"
+        try:
+            ftp.login(creds.user, creds.passw)
+            try:
+                ftp.voidcmd("TYPE I")
+            except Exception as e:
+                self._ftp_vv_io("TYPE I", str(e).strip()[:200])
+            try:
+                reply = str(ftp.storbinary(command, BytesIO(b"ptsrvtester\n")) or "").strip()
+                self._ftp_vv_io(command, reply)
+            except Exception as e:
+                text = str(e).strip()[:400]
+                self._ftp_vv_io(command, text)
+                return False, False, False, None, text
+            created_in_cwd = False
+            try:
+                size_reply = ftp.sendcmd(f"SIZE {basename}")
+                self._ftp_vv_io(f"SIZE {basename}", size_reply)
+                if size_reply[:3] == "213":
+                    created_in_cwd = True
+            except Exception as e:
+                self._ftp_vv_io(f"SIZE {basename}", str(e).strip()[:200])
+            created_outside = False
+            if not created_in_cwd and self._chroot_outside_login(login_pwd, resolved):
+                try:
+                    size_reply = ftp.sendcmd(f"SIZE {resolved}")
+                    self._ftp_vv_io(f"SIZE {resolved}", size_reply)
+                    created_outside = size_reply[:3] == "213"
+                except Exception as e:
+                    self._ftp_vv_io(f"SIZE {resolved}", str(e).strip()[:200])
+            cleanup = [target]
+            if resolved not in cleanup:
+                cleanup.append(resolved)
+            if created_in_cwd and basename not in cleanup:
+                cleanup.append(basename)
+            for dele in cleanup:
+                try:
+                    dreply = ftp.sendcmd(f"DELE {dele}")
+                    self._ftp_vv_io(f"DELE {dele}", dreply)
+                except Exception as e:
+                    self._ftp_vv_io(f"DELE {dele}", str(e).strip()[:200])
+            return True, created_in_cwd, created_outside, reply, None
+        except Exception as e:
+            return False, False, False, None, str(e).strip()[:400]
+        finally:
+            try:
+                ftp.close()
+            except Exception:
+                pass
+
+    def _chroot_cross_user_probes(
+        self, creds: Creds, base_path: str, login_pwd: str
+    ) -> tuple[list["ChrootUserProbeRow"], bool, bool]:
+        """For every target user try CWD [base]/[user], CWD ../[user] and STOR into both."""
+        login_user = (creds.user or "").strip()
+        login_n = self._chroot_norm_pwd(login_pwd)
+        base_n = base_path.rstrip("/") or ""
+        rows: list[ChrootUserProbeRow] = []
+        cross_cwd = False
+        cross_write = False
+        for user in self._chroot_target_users():
+            is_self = bool(login_user) and user == login_user
+            abs_target = self._chroot_norm_pwd(f"{base_n}/{user}")
+
+            cr = self._chroot_probe_cwd_fresh(creds, abs_target, f"user_abs_{user}")
+            abs_out = bool(
+                self._chroot_cwd_landed(abs_target, cr)
+                and self._chroot_outside_login(login_n, cr.pwd_after or "")
+                and not is_self
+            )
+            if abs_out:
+                cross_cwd = True
+                self._chroot_line(abs_target, "VULN")
+            rows.append(ChrootUserProbeRow(
+                user, "cwd_abs", abs_target, bool(cr.success), abs_out,
+                command=cr.command, reply=cr.reply, pwd_reply=cr.pwd_reply,
+                error=None if cr.success else cr.error_or_reply,
+            ))
+
+            rel_cwd = f"../{user}"
+            rr = self._chroot_probe_cwd_fresh(creds, rel_cwd, f"user_rel_{user}")
+            rel_landed = self._chroot_norm_pwd(rr.pwd_after) if rr.pwd_after else ""
+            rel_out = bool(
+                rr.success
+                and rel_landed
+                and posixpath.basename(rel_landed) == user
+                and self._chroot_outside_login(login_n, rel_landed)
+                and not is_self
+            )
+            if rel_out:
+                cross_cwd = True
+                self._chroot_line(rel_cwd, "VULN")
+            rows.append(ChrootUserProbeRow(
+                user, "cwd_rel", rel_cwd, bool(rr.success), rel_out,
+                command=rr.command, reply=rr.reply, pwd_reply=rr.pwd_reply,
+                error=None if rr.success else rr.error_or_reply,
+            ))
+
+            rnd = secrets.token_hex(6) + ".txt"
+            abs_stor = f"{abs_target}/{rnd}"
+            s_ok, s_cwd, s_out, s_reply, s_err = self._chroot_stor_user(creds, abs_stor, login_n)
+            s_out = bool(s_ok and s_out and not is_self)
+            if s_out:
+                cross_write = True
+                self._chroot_line(abs_stor, "VULN")
+            rows.append(ChrootUserProbeRow(
+                user, "stor_abs", abs_stor, bool(s_ok), s_out,
+                created_in_cwd=bool(s_cwd), command=f"STOR {abs_stor}",
+                reply=s_reply, error=s_err,
+            ))
+
+            rel_stor = f"../{user}/{rnd}"
+            r_ok, r_cwd, r_out, r_reply, r_err = self._chroot_stor_user(creds, rel_stor, login_n)
+            r_out = bool(r_ok and r_out and not is_self)
+            if r_out:
+                cross_write = True
+                self._chroot_line(rel_stor, "VULN")
+            rows.append(ChrootUserProbeRow(
+                user, "stor_rel", rel_stor, bool(r_ok), r_out,
+                created_in_cwd=bool(r_cwd), command=f"STOR {rel_stor}",
+                reply=r_reply, error=r_err,
+            ))
+        return rows, cross_cwd, cross_write
+
+    def _chroot_windows_probes(self, creds: Creds) -> tuple["ChrootWindowsProbeRow", ...]:
+        """Windows-oriented path probes (drive letters, backslashes). A hit means the
+        server honoured a Windows host path instead of confining the session."""
+        rows: list[ChrootWindowsProbeRow] = []
+        for kind, path in self._CHROOT_WINDOWS_CWD_PATHS:
+            r = self._chroot_probe_cwd_fresh(creds, path, kind)
+            hit = bool(r.success)
+            rows.append(ChrootWindowsProbeRow(
+                "cwd", path, hit, command=r.command, reply=r.reply,
+                pwd_reply=r.pwd_reply, error=None if hit else r.error_or_reply,
+            ))
+            if hit:
+                self._chroot_line(f"{path} (Windows)", "VULN")
+        for path in self._CHROOT_WINDOWS_RETR_PATHS:
+            ok, err, _sz, rep = self._chroot_probe_retr_fresh(creds, path)
+            rows.append(ChrootWindowsProbeRow(
+                "retr", path, bool(ok), command="RETR " + path,
+                reply=rep, error=None if ok else err,
+            ))
+            if ok:
+                self._chroot_line(f"RETR {path} (Windows)", "VULN")
+        return tuple(rows)
 
     @staticmethod
     def _chroot_write_outside(login_pwd: str, landed: str, name: str) -> bool:
@@ -5205,9 +5493,11 @@ class FtpEngine:
                 pass
 
     def _chroot_probe_mkd_escape(self, creds: Creds, login_pwd: str) -> tuple[bool, tuple[tuple[str, str], ...]]:
-        """MKD a throwaway directory via ../. Remove it. A line is printed only when it landed outside."""
+        """MKD a throwaway directory via ../ into a world-writable temp dir. Remove it.
+        A plain user cannot write to filesystem root, so the escape target is /tmp.
+        A line is printed only when it landed outside the login directory."""
         name = ".ptsrvtester_probe_" + secrets.token_hex(4)
-        rel = self._chroot_rel_path(name)
+        rel = self._chroot_rel_path("tmp/" + name)
         mkd_command = f"MKD {rel}"
         cwd_command = f"CWD {rel}"
         ftp = self.connect()
@@ -5249,7 +5539,7 @@ class FtpEngine:
             except Exception:
                 pass
         if outside:
-            self._chroot_line("../" + name, "VULN")
+            self._chroot_line(rel, "VULN")
         else:
             proofs = []
         if not created:
@@ -5372,6 +5662,9 @@ class FtpEngine:
             ("usr", "/usr"),
             ("boot", "/boot"),
             ("tmp", "/tmp"),
+            ("macos_users", "/Users"),
+            ("macos_private_etc", "/private/etc"),
+            ("bsd_usr_home", "/usr/home"),
         ]
 
         rows: list[ChrootCwdProbeRow] = []
@@ -5437,7 +5730,33 @@ class FtpEngine:
             confirmed = True
         if shadow_rel_ok and not shadow_ok:
             self._chroot_line("../etc/shadow", "VULN")
+        extra_retr: list[tuple[str, str]] = []
+        extra_targets: list[str] = []
+        for path in self._CHROOT_EXTRA_RETR:
+            extra_targets.append(path)
+            if path.startswith("/") and "%" not in path:
+                extra_targets.append(self._chroot_rel_path(path.lstrip("/")))
+        seen_retr: set[str] = set()
+        for path in extra_targets:
+            if path in seen_retr:
+                continue
+            seen_retr.add(path)
+            ok, err, _sz, rep = self._chroot_probe_retr_fresh(creds, path)
+            if ok or not self._ftp_text_is_unconfirmed(err):
+                confirmed = True
+            if ok:
+                self._chroot_line(path, "VULN")
+                if rep:
+                    extra_retr.append((f"RETR {path}", rep))
         write_outside, mkd_proofs = self._chroot_probe_mkd_escape(creds, pwd_initial)
+
+        base_path = self._chroot_base_path()
+        user_rows, cross_cwd, cross_write = self._chroot_cross_user_probes(
+            creds, base_path, pwd_initial
+        )
+        windows_rows = self._chroot_windows_probes(creds)
+        windows_breakout = any(w.success for w in windows_rows)
+
         if not confirmed:
             self._chroot_line("Could not connect. Isolation was not tested.", "WARNING")
         elif not getattr(self, "_chroot_streamed", False):
@@ -5454,6 +5773,10 @@ class FtpEngine:
             or home_parent_ok
             or write_outside
             or dotdot_escape
+            or cross_cwd
+            or cross_write
+            or windows_breakout
+            or bool(extra_retr)
         )
 
         parts: list[str] = []
@@ -5463,6 +5786,14 @@ class FtpEngine:
             parts.append("RETR /etc/passwd returned the file.")
         if shadow_ok or shadow_rel_ok:
             parts.append("RETR /etc/shadow returned the file.")
+        if cross_cwd:
+            parts.append("CWD reached another user's home directory (cross-user access).")
+        if cross_write:
+            parts.append("STOR created a file inside another user's directory (cross-user write).")
+        if windows_breakout:
+            parts.append("A Windows-style path probe was honoured (Windows FTP path breakout).")
+        if extra_retr:
+            parts.append("A path-traversal or other-OS file probe returned a file.")
         if home_sibling:
             parts.append("CWD /home succeeded while login PWD was under /home/<user> (possible cross-user directory access).")
         elif home_parent_ok:
@@ -5520,6 +5851,23 @@ class FtpEngine:
                 for command, reply in mkd_proofs:
                     if command and reply and self._ftp_server_reply(reply):
                         proofs.append((command, reply))
+            for command, reply in extra_retr:
+                if command and reply and self._ftp_server_reply(reply):
+                    proofs.append((command, reply))
+            for ur in user_rows:
+                if not ur.outside or not ur.command or not ur.reply:
+                    continue
+                if self._ftp_server_reply(ur.reply):
+                    proofs.append((ur.command, ur.reply))
+                    if ur.pwd_reply and self._ftp_server_reply(ur.pwd_reply):
+                        proofs.append(("PWD", ur.pwd_reply))
+            for w in windows_rows:
+                if not w.success or not w.command or not w.reply:
+                    continue
+                if self._ftp_server_reply(w.reply):
+                    proofs.append((w.command, w.reply))
+                    if w.pwd_reply and self._ftp_server_reply(w.pwd_reply):
+                        proofs.append(("PWD", w.pwd_reply))
         return ChrootAuditResult(
             pwd_initial=pwd_initial,
             cwd_probes=tuple(rows),
@@ -5539,6 +5887,12 @@ class FtpEngine:
             shadow_retr_relative_ok=shadow_rel_ok,
             write_escape_ok=write_outside,
             proofs=tuple(proofs),
+            base_path=base_path,
+            user_probes=tuple(user_rows),
+            windows_probes=tuple(windows_rows),
+            cross_user_cwd_ok=cross_cwd,
+            cross_user_write_ok=cross_write,
+            windows_breakout_ok=windows_breakout,
         )
 
     @staticmethod
@@ -9796,7 +10150,7 @@ class FtpEngine:
                 deferred_vulns.append(
                     {
                         "vuln_code": VULNS.Wordlist.value,
-                        "poc": format_poc(*pairs, mark_last=False),
+                        "poc": format_fileenum_exchange(pairs),
                     }
                 )
 
@@ -9917,6 +10271,37 @@ class FtpEngine:
                 "passwdRetrRelativeOk": ch.passwd_retr_relative_ok,
                 "shadowRetrRelativeOk": ch.shadow_retr_relative_ok,
                 "writeEscapeOk": ch.write_escape_ok,
+                "basePath": ch.base_path,
+                "crossUserCwdOk": ch.cross_user_cwd_ok,
+                "crossUserWriteOk": ch.cross_user_write_ok,
+                "windowsBreakoutOk": ch.windows_breakout_ok,
+                "userProbes": [
+                    {
+                        "user": up.user,
+                        "kind": up.kind,
+                        "target": up.target,
+                        "success": up.success,
+                        "outside": up.outside,
+                        "createdInCwd": up.created_in_cwd,
+                        "command": up.command,
+                        "reply": up.reply,
+                        "pwdReply": up.pwd_reply,
+                        "error": up.error,
+                    }
+                    for up in ch.user_probes
+                ],
+                "windowsProbes": [
+                    {
+                        "kind": wp.kind,
+                        "target": wp.target,
+                        "success": wp.success,
+                        "command": wp.command,
+                        "reply": wp.reply,
+                        "pwdReply": wp.pwd_reply,
+                        "error": wp.error,
+                    }
+                    for wp in ch.windows_probes
+                ],
             }
             properties.update({"ftpChrootAudit": ch_json})
             if ch.isolation_broken_suspected:
@@ -10218,9 +10603,11 @@ class FtpEngine:
             }
             properties.update({"ftpEicar": ea_json})
             if ea.risky_content_reachable:
+                poc = self._eicar_poc_text(ea)
                 deferred_vulns.append(
                     {
                         "vuln_code": VULNS.FtpAntivirusEicar.value,
+                        "poc": poc,
                         "vuln_request": "FTP STOR of eicar.com, eicar.com.txt, eicar.com.zip and eicar.com-2.zip, then SIZE/RETR",
                         "vuln_response": (
                             ea.detail

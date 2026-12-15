@@ -19,7 +19,7 @@ def emit_banner(ctx, info) -> None:
         bullet = "WARNING"
     ctx.out(info.banner, bullet, indent=4)
     if sid is not None:
-        ctx.out("Service Identification", "INFO", colortext=True)
+        ctx.out("Service Identification", "INFO", indent=0, colortext=True)
         ctx.out(f"Product:  {sid.product}", "TEXT", indent=4)
         ctx.out(f"Version:  {sid.version if sid.version else 'unknown'}", "TEXT", indent=4)
         ctx.out(f"CPE:      {sid.cpe}", "TEXT", indent=4)
@@ -38,7 +38,7 @@ def emit_banner(ctx, info) -> None:
 
 
 def emit_capa_section(ctx, title: str, capa: dict, enc: bool) -> list[str]:
-    ctx.out(title, "INFO", colortext=True)
+    ctx.out(title, "INFO", indent=0, colortext=True)
     lines = []
     for display, level in parse_capa_commands(capa, enc):
         ctx.out(display, capa_level_bullet(level), indent=4)

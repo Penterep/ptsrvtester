@@ -102,6 +102,7 @@ def add_bruteforce_args(
     *,
     user_nargs: str | None = None,
     user_help: str | None = None,
+    users_help: str | None = None,
     mutually_exclusive_user_and_users: bool = True,
 ):
     """
@@ -115,7 +116,8 @@ def add_bruteforce_args(
         parser (argparse.ArgumentParser)
         user_nargs: if "+", -u accepts one or more usernames (list); else single string.
         user_help: override help for -u (default: "username" or "username(s)" when user_nargs="+").
-        mutually_exclusive_user_and_users: if False, -u and -U may both be set (e.g. SMTP -e + file).
+        mutually_exclusive_user_and_users: if False, -u and -U may both be set.
+        users_help: override help for -U.
     """
     bruteforce = parser.add_argument_group(
         "LOGIN / BRUTEFORCE",
@@ -127,7 +129,7 @@ def add_bruteforce_args(
         if user_nargs == "+"
         else "username"
     )
-    _users_help = (
+    _users_help = users_help or (
         "file with usernames (bruteforce with -p/-P; also name list for -e, -ae, -rl)"
         if not mutually_exclusive_user_and_users
         else "file containing usernames"

@@ -700,6 +700,39 @@ class ChrootDotdotResult:
 
 
 @dataclass
+class ChrootUserProbeRow:
+    """Cross-user probe for one target user (PTL-SVC-FTP-CHROOT).
+
+    kind: "cwd_abs" ([path]/[user]), "cwd_rel" (../[user]),
+          "stor_abs" ([path]/[user]/[rand].txt), "stor_rel" (../[user]/[rand].txt).
+    """
+
+    user: str
+    kind: str
+    target: str
+    success: bool
+    outside: bool
+    created_in_cwd: bool = False
+    command: str | None = None
+    reply: str | None = None
+    pwd_reply: str | None = None
+    error: str | None = None
+
+
+@dataclass
+class ChrootWindowsProbeRow:
+    """Windows-oriented path probe (PTL-SVC-FTP-CHROOT)."""
+
+    kind: str
+    target: str
+    success: bool
+    command: str | None = None
+    reply: str | None = None
+    pwd_reply: str | None = None
+    error: str | None = None
+
+
+@dataclass
 class ChrootAuditResult:
     """
     User isolation / chroot-style checks: absolute CWD targets, .. chain, RETR of passwd/shadow, MKD via ../.
@@ -724,6 +757,12 @@ class ChrootAuditResult:
     shadow_retr_relative_ok: bool = False
     write_escape_ok: bool = False
     proofs: tuple[tuple[str, str], ...] = ()
+    base_path: str = "/home"
+    user_probes: tuple[ChrootUserProbeRow, ...] = ()
+    windows_probes: tuple[ChrootWindowsProbeRow, ...] = ()
+    cross_user_cwd_ok: bool = False
+    cross_user_write_ok: bool = False
+    windows_breakout_ok: bool = False
 
 
 @dataclass

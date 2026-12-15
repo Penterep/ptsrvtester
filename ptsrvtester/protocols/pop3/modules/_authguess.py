@@ -10,7 +10,7 @@ from ..utils.helpers import apply_default_brute_creds
 def _section(ctx, title: str) -> None:
     if getattr(ctx, "json", False):
         return
-    ctx.out(title, "INFO", colortext=True)
+    ctx.out(title, "INFO", indent=0, colortext=True)
 
 
 def _remember(ctx, test: str) -> None:

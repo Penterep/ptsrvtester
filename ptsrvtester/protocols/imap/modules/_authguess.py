@@ -10,7 +10,7 @@ from ._common import eng
 def _section(ctx, title: str) -> None:
     if getattr(ctx, "json", False):
         return
-    ctx.out(title, "INFO", colortext=True)
+    ctx.out(title, "INFO", indent=0, colortext=True)
 
 
 def _remember(e, test: str) -> None:

@@ -227,10 +227,20 @@ FTP_TESTS: dict[str, dict] = {
     },
     "CHROOT": {
         "desc": "User isolation / chroot audit",
-        "long": ["Post-login CWD / .. chain probes to check whether the account can",
-                 "reach host-style paths (/etc, /root, /home parent)."],
+        "long": ["Post-login CWD / CDUP / .. probes for Linux host paths, macOS",
+                 "(/Users, /private/etc) and BSD (/usr/home), plus Windows drive,",
+                 "backslash and forward-slash paths. RETR also tries encoded",
+                 "traversal (%2e%2e%2f, ..%2f, ..%5c). For every target user from",
+                 "-U/--users it tries CWD --path/<user> and ../<user>, and STOR",
+                 "into both; a STOR that succeeds counts only when the file is",
+                 "outside the login directory. The write-escape probe creates a",
+                 "throwaway directory under /tmp via ../.",
+                 "Login is -A or -u/-p; -U is only the list of target users."],
         "requires": ["credentials (-A or -u/-p)"],
-        "mods": [],
+        "mods": [
+            ["-pt", "--path", "<dir>", "Base directory holding user homes (default: /home)"],
+            ["-U", "--users", "<wordlist>", "Target users whose directories to probe (default: built-in list)"],
+        ],
     },
     "EICAR": {
         "desc": "EICAR antivirus probe (upload + verify)",

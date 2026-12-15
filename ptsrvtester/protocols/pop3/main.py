@@ -59,11 +59,11 @@ class POP3(BaseMain):
         ctx = self._make_context(extras)
         ctx.module_code = code
         if entry.label.strip():
-            ctx.out(entry.label, "INFO", colortext=True)
+            ctx.out(entry.label, "INFO", indent=0, colortext=True)
         try:
             entry.module.run(ctx)
         except Exception as e:
-            ctx.out(f"Error in module {code}: {e}", "ERROR")
+            ctx.out(f"Error in module {code}: {e}", "ERROR", indent=0)
 
     def _prepare_target(self) -> None:
         target = self.args.target

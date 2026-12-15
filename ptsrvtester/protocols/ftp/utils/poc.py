@@ -13,8 +13,7 @@ def _crlf(text: str) -> str:
 def format_poc(*pairs: tuple[str, str], mark_last: bool = True) -> str:
     """Join Send/Receive exchanges. Empty sends are skipped.
 
-    ``mark_last`` wraps the last one-line reply in ``**``. FILEENUM turns this
-    off because the bold text there is the found name, not the reply.
+    ``mark_last`` wraps the last one-line reply in ``**``.
     """
     usable = [(send, recv) for send, recv in pairs if send]
     blocks: list[str] = []
@@ -29,6 +28,22 @@ def format_poc(*pairs: tuple[str, str], mark_last: bool = True) -> str:
                 recv_s = f"**{recv_s.strip()}**"
             recv_s = recv_s.replace("\n", "\r\n")
         blocks.append(f"Send:\r\n{send_s}\r\n\r\nReceive:\r\n{recv_s}")
+    return "\r\n\r\n".join(blocks)
+
+
+def format_fileenum_exchange(pairs: list[tuple[str, str]], *, indent: str = "") -> str:
+    """One line for Send and one for Receive. A blank line separates findings.
+
+    ``Send:`` is padded so the command starts in the same column as the reply.
+    """
+    blocks: list[str] = []
+    for send, recv in pairs:
+        if not send:
+            continue
+        reply = "(no reply)" if recv in (None, "") else str(recv)
+        send_s = " ".join(str(send).replace("\r", " ").replace("\n", " ").split())
+        recv_s = " ".join(reply.replace("\r", " ").replace("\n", " ").split())
+        blocks.append(f"{indent}Send:    {send_s}\r\n{indent}Receive: {recv_s}")
     return "\r\n\r\n".join(blocks)
 
 

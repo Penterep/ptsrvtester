@@ -22,7 +22,7 @@ class FTPArgs(ArgsWithBruteforce):
     anonymous: bool
     access_list: bool
     access_file: str | None
-    access_path: str
+    access_path: str | None
     recursive: bool
     access_delete: bool
     bounce: Target | None
@@ -68,7 +68,7 @@ class FTPArgs(ArgsWithBruteforce):
             ["", "", "", ""],
             [get_colored_text("Credentials (BRUTE / authenticated tests)", "TITLE")],
             ["-u", "--user", "<name> …", "Username(s), space or comma separated, for BRUTE / USRENUM / authenticated tests"],
-            ["-U", "--users", "<wordlist>", "Username wordlist"],
+            ["-U", "--users", "<wordlist>", "Username wordlist (BRUTE / USRENUM). CHROOT: target users; can be combined with -u"],
             ["-p", "--password", "[password] …", "Password(s), space or comma separated. No value or \"\" tests an empty password"],
             ["-P", "--passwords", "<wordlist>", "Password wordlist"],
             ["", "--spray", "", "Try one password against all users"],
@@ -144,7 +144,7 @@ class FTPArgs(ArgsWithBruteforce):
         mods = parser.add_argument_group("TEST OPTIONS")
         mods.add_argument("-l", "--access-list", action="store_true", help="ACCESS: display root directory listing")
         mods.add_argument("-f", "--file", type=str, dest="access_file", metavar="<name>", help="ACCESS: remote file name when listing is refused")
-        mods.add_argument("-pt", "--path", type=str, default="/", dest="access_path", metavar="<dir>", help="ACCESS/ZIPXXE/EICAR/FILEENUM: directory to test, upload into, or enumerate (default: /)")
+        mods.add_argument("-pt", "--path", type=str, default=None, dest="access_path", metavar="<dir>", help="ACCESS/ZIPXXE/EICAR/FILEENUM: directory to test, upload into, or enumerate (default: /). CHROOT: base directory holding user homes (default: /home)")
         mods.add_argument("-D", "--delete", action="store_true", dest="access_delete", help="ACCESS: also delete an existing file and the tested directory. EICAR: delete the uploaded files together after --delay. ZIPXXE: delete the uploaded files after --delay")
         mods.add_argument("-B", "--bounce", type=valid_target_bounce, help="ACCESS: FTP bounce to IP:PORT / HOST:PORT")
         mods.add_argument("--bounce-file", type=str, help="ACCESS: file with request for bounce")
@@ -176,7 +176,13 @@ class FTPArgs(ArgsWithBruteforce):
         mods.add_argument(
             "--zipxxe-zip-bomb-large", "--ftp-dos-large", action="store_true", dest="ftp_dos_zip_large",
         )
-        add_bruteforce_args(parser, user_nargs="+")
+        add_bruteforce_args(
+            parser,
+            user_nargs="+",
+            user_help="Username(s) for login, BRUTE and USRENUM. Can be combined with -U",
+            users_help="Username wordlist for BRUTE and USRENUM. CHROOT: target users whose directories to probe. Can be combined with -u",
+            mutually_exclusive_user_and_users=False,
+        )
 
 
 def _codes(args) -> list[str]:
@@ -233,8 +239,8 @@ def validate_ftp_selection(args) -> None:
         if getattr(args, "access_delete", False) and "EICAR" not in codes and "ZIPXXE" not in codes:
             raise argparse.ArgumentError(None, "-D/--delete requires -ts ACCESS, -ts EICAR or -ts ZIPXXE")
         path = getattr(args, "access_path", "/") or "/"
-        if path not in ("/", "") and "ZIPXXE" not in codes and "EICAR" not in codes and "FILEENUM" not in codes:
-            raise argparse.ArgumentError(None, "-pt/--path requires -ts ACCESS, -ts ZIPXXE, -ts EICAR or -ts FILEENUM")
+        if path not in ("/", "") and "ZIPXXE" not in codes and "EICAR" not in codes and "FILEENUM" not in codes and "CHROOT" not in codes:
+            raise argparse.ArgumentError(None, "-pt/--path requires -ts ACCESS, -ts ZIPXXE, -ts EICAR, -ts FILEENUM or -ts CHROOT")
     if "ZIPXXE" not in codes and (
         getattr(args, "ftp_dos_zip_small", False)
         or getattr(args, "ftp_dos_zip_medium", False)

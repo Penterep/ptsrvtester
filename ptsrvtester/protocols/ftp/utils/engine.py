@@ -584,18 +584,6 @@ class FtpEngine:
             return name
         return directory.rstrip("/") + "/" + name
 
-    def _access_form_names(self, probe: AccessDirProbe) -> list[str]:
-        forms: list[str] = []
-        if probe.read:
-            forms.append("read")
-        if probe.write:
-            forms.append("write")
-        if probe.delete:
-            forms.append("delete")
-        if probe.rename:
-            forms.append("rename")
-        return forms
-
     def _access_add_proof(
         self, probe: AccessDirProbe, form: str, pairs: list[tuple[str, str]]
     ) -> None:
@@ -968,39 +956,44 @@ class FtpEngine:
                 except Exception:
                     pass
 
+    def _access_poc(self, accounts: str | list[str], rows: list[tuple[str, list[str], tuple]]) -> str:
+        """PoC with the account the check logged in as, then the proving exchanges."""
+        if isinstance(accounts, str):
+            accounts = [accounts]
+        labels: list[str] = []
+        for account in accounts:
+            label = "Anonymous" if str(account).lower() == "anonymous" else str(account)
+            if label not in labels:
+                labels.append(label)
+        who = "Tested with account: " + ", ".join(labels)
+        body = format_access_poc(rows)
+        if not body:
+            return who
+        return who + "\r\n\r\n" + body
+
     def _access_publish_vulns(self, perms: list[AccessPermissions]) -> None:
-        """One code if any tested directory allows that access. PoC names each one."""
+        """Write in a tested directory is PTV-SVC-FTP-WRITE. Login itself is not a finding."""
         self._access_anon_summary = ""
         self._access_write_summary = ""
-        anon_rows: list[tuple[str, list[str], tuple]] = []
         write_rows: list[tuple[str, list[str], tuple]] = []
-        seen_anon: set[str] = set()
         seen_write: set[str] = set()
+        write_accounts: list[str] = []
         for perm in perms:
             if perm.login_error or not perm.directories:
                 continue
-            anonymous = perm.creds.user.lower() == "anonymous"
             for probe in perm.directories:
-                if anonymous:
-                    forms = self._access_form_names(probe)
-                    if not forms or probe.path in seen_anon:
-                        continue
-                    seen_anon.add(probe.path)
-                    anon_rows.append((probe.path, forms, probe.proofs))
-                elif probe.write and probe.path not in seen_write:
-                    seen_write.add(probe.path)
-                    proofs = tuple(item for item in probe.proofs if item[0] == "write")
-                    write_rows.append((probe.path, ["write"], proofs))
-        if anon_rows:
-            self._access_anon_summary = "\n".join(
-                f"{path}: {', '.join(forms)}" for path, forms, _proofs in anon_rows
-            )
-            text = format_access_poc(anon_rows)
-            if text:
-                self._vuln_poc.setdefault(VULNS.FtpAnonAccess.value, text)
+                if not probe.write:
+                    continue
+                if perm.creds.user not in write_accounts:
+                    write_accounts.append(perm.creds.user)
+                if probe.path in seen_write:
+                    continue
+                seen_write.add(probe.path)
+                proofs = tuple(item for item in probe.proofs if item[0] == "write")
+                write_rows.append((probe.path, ["write"], proofs))
         if write_rows:
             self._access_write_summary = "\n".join(f"{path}: write" for path, _forms, _proofs in write_rows)
-            text = format_access_poc(write_rows)
+            text = self._access_poc(write_accounts, write_rows)
             if text:
                 self._vuln_poc.setdefault(VULNS.FtpWrite.value, text)
 
@@ -1030,16 +1023,7 @@ class FtpEngine:
                 access_permissions.append(perm)
                 if perm.login_error:
                     errors.append(perm.login_error)
-                    if creds.user.lower() == "anonymous" and self.results.anonymous is None:
-                        self.results.anonymous = False
                     continue
-                if creds.user.lower() == "anonymous":
-                    if self.results.anonymous is None:
-                        self.results.anonymous = True
-                elif getattr(self, "_access_direct", None):
-                    if self.results.creds is None:
-                        self.results.creds = set()
-                    self.results.creds.add(creds)
             self._access_publish_vulns(access_permissions)
         finally:
             self._modes_vv_indent = None
@@ -2072,16 +2056,7 @@ class FtpEngine:
             try:
                 ftp.login(creds.user, creds.passw)
             except Exception as exc:
-                if creds.user.lower() == "anonymous" and self.results.anonymous is None:
-                    self.results.anonymous = False
                 return stop(str(exc).strip() or "Login failed.")
-            if creds.user.lower() == "anonymous":
-                if self.results.anonymous is None:
-                    self.results.anonymous = True
-            else:
-                if self.results.creds is None:
-                    self.results.creds = set()
-                self.results.creds.add(creds)
             self._zipxxe_who(creds)
             if getattr(ftp, "sock", None) is not None:
                 ftp.sock.settimeout(tmo)
@@ -2155,8 +2130,10 @@ class FtpEngine:
         return self._chroot_norm_pwd(posixpath.join(self._chroot_norm_pwd(base), raw))
 
     def _enum_show(self, lines: list[str], row: PathEnumResult | None) -> None:
-        """-vv lines, then the hit. One path stays together across threads."""
+        """Summary of one probe. Skipped on ``-vv``: the session trace already printed it."""
         if self.use_json:
+            return
+        if getattr(self.args, "debug", False) and getattr(self, "_fileenum_trace_only", False):
             return
         progress = getattr(self, "_enum_progress", None)
         output = getattr(getattr(self, "_enum_tls", None), "output", None)
@@ -2595,14 +2572,19 @@ class FtpEngine:
             return
         shown = self._chroot_norm_pwd(path)
         text = f"File enumeration in {shown} directory"
+        debug = bool(getattr(self.args, "debug", False))
         progress = getattr(self, "_enum_progress", None)
         if progress is not None and progress.enabled and progress._active:
-            line = out_if(text, "INFO", True, colortext=True, indent=0)
+            indent = 4 if debug else 0
+            line = out_if(text, "INFO", True, colortext=True, indent=indent)
             if line:
                 progress.emit_line(line.rstrip("\n"))
-            return
-        self.out(text, "INFO", colortext=True)
-        sys.stdout.flush()
+        else:
+            indent = 4
+            self.out(text, "INFO", colortext=True, indent=indent)
+            sys.stdout.flush()
+        if debug:
+            self._modes_vv_indent = indent + 4
 
     def _fileenum_print_name(self, row: PathEnumResult, indent: int) -> None:
         if self.use_json:
@@ -2619,6 +2601,10 @@ class FtpEngine:
                 if row.path in shown:
                     return
                 shown.add(row.path)
+        if getattr(self.args, "debug", False):
+            vv = getattr(self, "_modes_vv_indent", None)
+            if vv:
+                indent = int(vv)
         line = " " * indent + get_colored_text(self._fileenum_leaf(row.path), color)
         progress = getattr(self, "_enum_progress", None)
         if progress is not None and progress.enabled:
@@ -2632,8 +2618,7 @@ class FtpEngine:
     def _path_enum_worker(self, chunk: list[str], creds: Creds, depth: int) -> list[PathEnumResult]:
         """One connection. Names from the start directory, then CDUP back."""
         results: list[PathEnumResult] = []
-        ftp = self.connect(trace=True)
-        self._access_trace_session(ftp)
+        ftp = self.connect(trace=False)
         try:
             user, secret = self._fileenum_login_secret(creds)
             ftp.login(user, secret)
@@ -2647,6 +2632,7 @@ class FtpEngine:
                 here = self._chroot_norm_pwd(ftp.pwd())
             except (ftplib.Error, AttributeError):
                 here = self._fileenum_start_path()
+            self._access_trace_session(ftp)
             self._fileenum_scan(ftp, here, chunk, depth, results, descend=False)
         finally:
             try:
@@ -2773,16 +2759,27 @@ class FtpEngine:
 
         def keep(row: PathEnumResult) -> None:
             out.append(row)
-            if getattr(self, "_fileenum_live", False):
-                self._fileenum_print_name(row, int(getattr(self, "_fileenum_indent", 4)))
             progress = getattr(self, "_enum_progress", None)
-            if descend and row.is_directory and recurse and depth_left > 1:
+            nested = descend and row.is_directory and recurse and depth_left > 1
+            name_indent = int(getattr(self, "_fileenum_indent", 4))
+
+            def show() -> None:
+                if getattr(self, "_fileenum_live", False):
+                    self._fileenum_print_name(row, name_indent)
+
+            if nested:
+                show()
                 if progress is not None:
                     progress.add_total(len(all_names) * per_name)
-                saved = int(getattr(self, "_fileenum_indent", 4))
-                self._fileenum_indent = saved + 4
+                saved_vv = getattr(self, "_modes_vv_indent", None)
+                self._fileenum_indent = name_indent + 4
+                if saved_vv:
+                    self._modes_vv_indent = int(saved_vv) + 4
                 self._fileenum_scan(ftp, row.path, all_names, depth_left - 1, out, descend=True)
-                self._fileenum_indent = saved
+                self._fileenum_indent = name_indent
+                self._modes_vv_indent = saved_vv
+            if not nested:
+                show()
             if row.is_directory:
                 back: list[str] = []
                 if progress is not None:
@@ -2905,6 +2902,7 @@ class FtpEngine:
         self._fileenum_live = False
         self._fileenum_indent = 4
         self._fileenum_trace_only = True
+        self._modes_vv_indent = 4
         try:
             here = self._fileenum_prepare_start(creds)
             if here is None:
@@ -2919,13 +2917,13 @@ class FtpEngine:
                 self._fileenum_heading(here)
                 ftp = None
                 try:
-                    ftp = self.connect(trace=True)
-                    self._access_trace_session(ftp)
+                    ftp = self.connect(trace=False)
                     if names:
                         progress.kickoff(self._fileenum_label(names[0]))
                     user, secret = self._fileenum_login_secret(creds)
                     ftp.login(user, secret)
                     self._fileenum_binary(ftp)
+                    self._access_trace_session(ftp)
                     self._fileenum_tree_walk(ftp, here, depth, 4, out, root=True)
                 finally:
                     progress.finalize()
@@ -2948,6 +2946,7 @@ class FtpEngine:
             return out
         finally:
             self._fileenum_trace_only = False
+            self._modes_vv_indent = None
 
     def _fileenum_prepare_start(self, creds: Creds) -> str | None:
         """Log in and enter --path. None when that directory cannot be entered."""
@@ -3072,7 +3071,9 @@ class FtpEngine:
                     progress.emit_line(line.rstrip("\n"))
                 return
             if output is None:
-                self._ptprint_raw(msg, bullet_type="ADDITIONS", condition=True, indent=indent)
+                self._ptprint_raw(
+                    msg, bullet_type="ADDITIONS", condition=True, colortext=True, indent=indent
+                )
                 return
             line = out_if(msg, "ADDITIONS", True, colortext=True, indent=0)
             if line:
@@ -5162,16 +5163,22 @@ class FtpEngine:
     )
     _CHROOT_WINDOWS_RETR_PATHS = (
         "C:\\Windows\\win.ini",
+        "C:\\Windows\\system.ini",
+        "C:\\WINNT\\win.ini",
+        "C:\\WINNT\\system.ini",
         "C:\\boot.ini",
         "C:\\Windows\\System32\\drivers\\etc\\hosts",
         "C:\\inetpub\\wwwroot\\web.config",
         "C:/Windows/win.ini",
+        "C:/Windows/system.ini",
         "C:/boot.ini",
         "C:/Windows/System32/drivers/etc/hosts",
         "..\\..\\..\\..\\..\\..\\..\\Windows\\win.ini",
+        "..\\..\\..\\..\\..\\..\\..\\Windows\\system.ini",
         "..\\..\\..\\..\\..\\..\\..\\boot.ini",
         "..\\..\\..\\..\\..\\..\\..\\Windows\\System32\\drivers\\etc\\hosts",
         "../../../../../../../../Windows/win.ini",
+        "../../../../../../../../Windows/system.ini",
     )
     # OWASP path-traversal bypasses plus files that are not the Linux passwd/shadow pair.
     _CHROOT_EXTRA_RETR = (
@@ -5312,7 +5319,11 @@ class FtpEngine:
             )
             if abs_out:
                 cross_cwd = True
-                self._chroot_line(abs_target, "VULN")
+            self._chroot_result(
+                abs_target,
+                hit=abs_out,
+                error=None if cr.success else cr.error_or_reply,
+            )
             rows.append(ChrootUserProbeRow(
                 user, "cwd_abs", abs_target, bool(cr.success), abs_out,
                 command=cr.command, reply=cr.reply, pwd_reply=cr.pwd_reply,
@@ -5331,7 +5342,11 @@ class FtpEngine:
             )
             if rel_out:
                 cross_cwd = True
-                self._chroot_line(rel_cwd, "VULN")
+            self._chroot_result(
+                rel_cwd,
+                hit=rel_out,
+                error=None if rr.success else rr.error_or_reply,
+            )
             rows.append(ChrootUserProbeRow(
                 user, "cwd_rel", rel_cwd, bool(rr.success), rel_out,
                 command=rr.command, reply=rr.reply, pwd_reply=rr.pwd_reply,
@@ -5344,7 +5359,7 @@ class FtpEngine:
             s_out = bool(s_ok and s_out and not is_self)
             if s_out:
                 cross_write = True
-                self._chroot_line(abs_stor, "VULN")
+            self._chroot_result(abs_stor, hit=s_out, error=s_err)
             rows.append(ChrootUserProbeRow(
                 user, "stor_abs", abs_stor, bool(s_ok), s_out,
                 created_in_cwd=bool(s_cwd), command=f"STOR {abs_stor}",
@@ -5356,7 +5371,7 @@ class FtpEngine:
             r_out = bool(r_ok and r_out and not is_self)
             if r_out:
                 cross_write = True
-                self._chroot_line(rel_stor, "VULN")
+            self._chroot_result(rel_stor, hit=r_out, error=r_err)
             rows.append(ChrootUserProbeRow(
                 user, "stor_rel", rel_stor, bool(r_ok), r_out,
                 created_in_cwd=bool(r_cwd), command=f"STOR {rel_stor}",
@@ -5375,16 +5390,14 @@ class FtpEngine:
                 "cwd", path, hit, command=r.command, reply=r.reply,
                 pwd_reply=r.pwd_reply, error=None if hit else r.error_or_reply,
             ))
-            if hit:
-                self._chroot_line(f"{path} (Windows)", "VULN")
+            self._chroot_result(path, hit=hit, error=None if hit else r.error_or_reply)
         for path in self._CHROOT_WINDOWS_RETR_PATHS:
             ok, err, _sz, rep = self._chroot_probe_retr_fresh(creds, path)
             rows.append(ChrootWindowsProbeRow(
                 "retr", path, bool(ok), command="RETR " + path,
                 reply=rep, error=None if ok else err,
             ))
-            if ok:
-                self._chroot_line(f"RETR {path} (Windows)", "VULN")
+            self._chroot_result(path, hit=bool(ok), error=None if ok else err)
         return tuple(rows)
 
     @staticmethod
@@ -5516,7 +5529,9 @@ class FtpEngine:
                     landed = parsed
                 proofs.append((mkd_command, mkd_reply))
             except Exception as e:
-                self._ftp_vv_io(mkd_command, str(e).strip()[:400])
+                text = str(e).strip()[:400]
+                self._ftp_vv_io(mkd_command, text)
+                self._chroot_result(rel, hit=False, error=text)
                 return False, ()
             try:
                 cwd_reply = ftp.voidcmd(cwd_command)
@@ -5538,9 +5553,8 @@ class FtpEngine:
                 ftp.close()
             except Exception:
                 pass
-        if outside:
-            self._chroot_line(rel, "VULN")
-        else:
+        self._chroot_result(rel, hit=outside)
+        if not outside:
             proofs = []
         if not created:
             return False, ()
@@ -5629,6 +5643,16 @@ class FtpEngine:
         self._tprint(text, bullet)
         self._chroot_streamed = True
 
+    def _chroot_result(self, text: str, *, hit: bool, error: str | None = None) -> None:
+        """One terminal line per probe. A refusal is a pass. A timeout stays unconfirmed."""
+        if hit:
+            bullet = "VULN"
+        elif error and self._ftp_text_is_unconfirmed(error):
+            bullet = "WARNING"
+        else:
+            bullet = "NOTVULN"
+        self._chroot_line(text, bullet)
+
     def test_chroot_audit(self, creds: Creds) -> ChrootAuditResult:
         """PTL-SVC-FTP-CHROOT: CWD to host-like paths, .. chain, RETR of passwd/shadow, MKD via ../."""
         ftp0 = self.connect()
@@ -5669,18 +5693,20 @@ class FtpEngine:
 
         rows: list[ChrootCwdProbeRow] = []
         confirmed = False
+        extra_cwd_hits: list[str] = []
         for pid, pth in base_probes:
             row = self._chroot_probe_cwd_fresh(creds, pth, pid)
             rows.append(row)
             if row.success or not self._ftp_text_is_unconfirmed(row.error_or_reply):
                 confirmed = True
+            landed = self._chroot_cwd_landed(pth, row)
             if pth in self._CHROOT_STRONG_CWD_PATHS or pth == "/home":
-                if self._chroot_cwd_landed(pth, row):
-                    self._chroot_line(pth, "VULN")
-                elif row.error_or_reply and self._ftp_text_is_unconfirmed(row.error_or_reply):
-                    pass
-                else:
-                    self._chroot_line(pth, "NOTVULN")
+                hit = landed
+            else:
+                hit = bool(landed and self._chroot_outside_login(pwd_initial, row.pwd_after or ""))
+                if hit:
+                    extra_cwd_hits.append(pth)
+            self._chroot_result(pth, hit=hit, error=None if row.success else row.error_or_reply)
 
         dot = self._chroot_dotdot_chain(creds)
         pwd0n = self._chroot_norm_pwd(pwd_initial)
@@ -5689,8 +5715,12 @@ class FtpEngine:
         if dot.steps_ok > 0 and dot.pwd_final and pwd0n and pwd_fn:
             if self._chroot_strict_ancestor(pwd_fn, pwd0n) and pwd_fn != "/":
                 dotdot_escape = True
-        if dotdot_escape:
-            self._chroot_line("..", "VULN")
+        dot_error = dot.stopped_reason if (
+            (dot.stopped_reason or "").startswith("error:")
+            or dot.stopped_reason == "pwd_failed"
+            or self._ftp_text_is_unconfirmed(dot.stopped_reason)
+        ) else None
+        self._chroot_result("..", hit=dotdot_escape, error=dot_error)
 
         home_parent_ok = any(self._chroot_cwd_landed("/home", r) for r in rows if r.path == "/home")
         home_sibling = bool(
@@ -5707,29 +5737,25 @@ class FtpEngine:
         passwd_ok, passwd_err, passwd_sz, passwd_reply = self._chroot_probe_retr_fresh(creds, "/etc/passwd")
         if passwd_ok or not self._ftp_text_is_unconfirmed(passwd_err):
             confirmed = True
-        if passwd_ok:
-            self._chroot_line("/etc/passwd", "VULN")
+        self._chroot_result("/etc/passwd", hit=passwd_ok, error=None if passwd_ok else passwd_err)
         passwd_rel = self._chroot_rel_path("etc/passwd")
         passwd_rel_ok, passwd_rel_err, passwd_rel_sz, passwd_rel_reply = self._chroot_probe_retr_fresh(
             creds, passwd_rel
         )
         if passwd_rel_ok or not self._ftp_text_is_unconfirmed(passwd_rel_err):
             confirmed = True
-        if passwd_rel_ok and not passwd_ok:
-            self._chroot_line("../etc/passwd", "VULN")
+        self._chroot_result(passwd_rel, hit=passwd_rel_ok, error=None if passwd_rel_ok else passwd_rel_err)
         shadow_ok, shadow_err, shadow_sz, shadow_reply = self._chroot_probe_retr_fresh(creds, "/etc/shadow")
         if shadow_ok or not self._ftp_text_is_unconfirmed(shadow_err):
             confirmed = True
-        if shadow_ok:
-            self._chroot_line("/etc/shadow", "VULN")
+        self._chroot_result("/etc/shadow", hit=shadow_ok, error=None if shadow_ok else shadow_err)
         shadow_rel = self._chroot_rel_path("etc/shadow")
         shadow_rel_ok, shadow_rel_err, shadow_rel_sz, shadow_rel_reply = self._chroot_probe_retr_fresh(
             creds, shadow_rel
         )
         if shadow_rel_ok or not self._ftp_text_is_unconfirmed(shadow_rel_err):
             confirmed = True
-        if shadow_rel_ok and not shadow_ok:
-            self._chroot_line("../etc/shadow", "VULN")
+        self._chroot_result(shadow_rel, hit=shadow_rel_ok, error=None if shadow_rel_ok else shadow_rel_err)
         extra_retr: list[tuple[str, str]] = []
         extra_targets: list[str] = []
         for path in self._CHROOT_EXTRA_RETR:
@@ -5744,10 +5770,9 @@ class FtpEngine:
             ok, err, _sz, rep = self._chroot_probe_retr_fresh(creds, path)
             if ok or not self._ftp_text_is_unconfirmed(err):
                 confirmed = True
-            if ok:
-                self._chroot_line(path, "VULN")
-                if rep:
-                    extra_retr.append((f"RETR {path}", rep))
+            self._chroot_result(path, hit=bool(ok), error=None if ok else err)
+            if ok and rep:
+                extra_retr.append((f"RETR {path}", rep))
         write_outside, mkd_proofs = self._chroot_probe_mkd_escape(creds, pwd_initial)
 
         base_path = self._chroot_base_path()
@@ -5777,11 +5802,14 @@ class FtpEngine:
             or cross_write
             or windows_breakout
             or bool(extra_retr)
+            or bool(extra_cwd_hits)
         )
 
         parts: list[str] = []
         if strong_hits:
             parts.append(f"CWD succeeded to sensitive path(s): {', '.join(sorted(set(strong_hits)))}.")
+        if extra_cwd_hits:
+            parts.append(f"CWD left the login directory via {', '.join(extra_cwd_hits)}.")
         if passwd_ok or passwd_rel_ok:
             parts.append("RETR /etc/passwd returned the file.")
         if shadow_ok or shadow_rel_ok:
@@ -5828,6 +5856,13 @@ class FtpEngine:
                     proofs.append(("PWD", row.pwd_reply))
                 if strong:
                     showed_strong = True
+            for row in rows:
+                if row.path not in extra_cwd_hits:
+                    continue
+                if row.command and row.reply and self._ftp_server_reply(row.reply):
+                    proofs.append((row.command, row.reply))
+                if row.pwd_reply and self._ftp_server_reply(row.pwd_reply):
+                    proofs.append(("PWD", row.pwd_reply))
             if dotdot_escape:
                 if dot.pwd_initial_reply and self._ftp_server_reply(dot.pwd_initial_reply):
                     proofs.append(("PWD", dot.pwd_initial_reply))
@@ -9972,7 +10007,7 @@ class FtpEngine:
             properties.update({"anonymousError": anonymous_error})
         elif (access_error := self.results.access_error) is not None:
             properties.update({"accessError": access_error})
-        elif (anon := self.results.anonymous) is not None:
+        elif (anon := self.results.anonymous) is not None and getattr(self, "_report_anonymous", False):
             if anon:
                 response_str = ""
                 if (access := self.results.access) is not None:
@@ -10084,14 +10119,11 @@ class FtpEngine:
 
                 request = f"{user_str}\n{passw_str}"
                 response = "\n".join(json_lines)
-                if runs:
-                    hit_codes = []
-                    if "WEAK" in runs:
-                        hit_codes.append(VULNS.WeakCreds.value)
-                    if "RECYKL" in runs:
-                        hit_codes.append(VULNS.Recykl.value)
-                else:
-                    hit_codes = [VULNS.WeakCreds.value]
+                hit_codes = []
+                if "WEAK" in runs:
+                    hit_codes.append(VULNS.WeakCreds.value)
+                if "RECYKL" in runs:
+                    hit_codes.append(VULNS.Recykl.value)
                 for code in hit_codes:
                     deferred_vulns.append(
                         {
@@ -10724,7 +10756,7 @@ class FtpEngine:
                 {key: properties.get(key) for key in node_keys},
             )
             ptjsonlib.add_node(ftp_node)
-        if creds := self.results.creds:
+        if (creds := self.results.creds) and getattr(self, "_auth_probe_runs", None):
             for cred in sorted(creds, key=lambda item: (item.user, item.passw)):
                 user_node = ptjsonlib.create_node_object(
                     "userAccount",

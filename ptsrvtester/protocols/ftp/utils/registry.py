@@ -56,8 +56,8 @@ FTP_TESTS: dict[str, dict] = {
                  "An existing file or the folder itself is deleted only with --delete.",
                  "A file created by the test is always deleted.",
                  "If the listing is refused, -f names the file to test.",
-                 "Anonymous read, write or delete is PTV-SVC-FTP-ANONACCESS.",
-                 "Write by an authenticated user is PTV-SVC-FTP-WRITE."],
+                 "Write in a tested directory is PTV-SVC-FTP-WRITE.",
+                 "Anonymous login itself belongs to the ANON test."],
         "requires": ["-A/--anonymous or -u/-p (credentials)"],
         "mods": [
             ["-pt", "--path", "<dir>", "Directory to test (default: /)"],

@@ -10,6 +10,8 @@ def run(ctx):
         if e.ftp is None:
             e.ftp = e.connect(trace=True)
         e.results.anonymous = e.anonymous()
+        if e.results.anonymous:
+            e._report_anonymous = True
     except Exception as ex:
         e.results.anonymous_error = str(ex)
         low = str(ex).lower()

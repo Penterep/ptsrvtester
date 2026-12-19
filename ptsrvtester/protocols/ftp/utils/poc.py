@@ -47,11 +47,25 @@ def format_fileenum_exchange(pairs: list[tuple[str, str]], *, indent: str = "") 
     return "\r\n\r\n".join(blocks)
 
 
+def _access_poc_path(path: str) -> str:
+    """Absolute directory path for the PoC. Root stays ``/``; other paths have no trailing slash."""
+    text = (path or "/").strip().replace("\\", "/") or "/"
+    if not text.startswith("/"):
+        text = "/" + text
+    while "//" in text:
+        text = text.replace("//", "/")
+    if len(text) > 1:
+        text = text.rstrip("/")
+    return text or "/"
+
+
 def format_access_poc(rows: list[tuple[str, list[str], tuple]]) -> str:
-    """Directories and the access that was allowed, then the proving exchanges."""
-    lines = [f"{path}: {', '.join(forms)}" for path, forms, _proofs in rows if forms]
-    pairs: list[tuple[str, str]] = []
-    for _path, _forms, proofs in rows:
+    """One ``Directory:`` block per writable path, then the exchanges that prove that write."""
+    sections: list[tuple[str, list[tuple[str, str]]]] = []
+    for path, forms, proofs in rows:
+        if not forms:
+            continue
+        pairs: list[tuple[str, str]] = []
         for item in proofs:
             if len(item) >= 3:
                 send, recv = item[-2], item[-1]
@@ -61,11 +75,19 @@ def format_access_poc(rows: list[tuple[str, list[str], tuple]]) -> str:
                 continue
             if send:
                 pairs.append((str(send), str(recv or "(no reply)")))
-    header = "Directories:\r\n" + "\r\n".join(lines)
-    body = format_poc(*pairs)
-    if not body:
-        return header
-    return header + "\r\n\r\n" + body
+        sections.append((_access_poc_path(path), pairs))
+    if not sections:
+        return ""
+    last_with_pairs = max((index for index, (_path, pairs) in enumerate(sections) if pairs), default=-1)
+    blocks: list[str] = []
+    for index, (path, pairs) in enumerate(sections):
+        block = f"Directory: {path}"
+        if pairs:
+            body = format_poc(*pairs, mark_last=(index == last_with_pairs))
+            if body:
+                block += "\r\n\r\n" + body
+        blocks.append(block)
+    return "\r\n\r\n".join(blocks)
 
 
 def format_pasvport_poc(

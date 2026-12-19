@@ -49,7 +49,7 @@ def run(ctx):
         for index, creds in enumerate(accounts):
             if index and not e.use_json:
                 print()
-            if len(accounts) > 1 and not e.use_json:
+            if not e.use_json:
                 if creds.user.lower() == "anonymous":
                     who = "Anonymous access (user: anonymous)"
                 else:

@@ -2574,13 +2574,12 @@ class FtpEngine:
         text = f"File enumeration in {shown} directory"
         debug = bool(getattr(self.args, "debug", False))
         progress = getattr(self, "_enum_progress", None)
+        indent = 4
         if progress is not None and progress.enabled and progress._active:
-            indent = 4 if debug else 0
             line = out_if(text, "INFO", True, colortext=True, indent=indent)
             if line:
                 progress.emit_line(line.rstrip("\n"))
         else:
-            indent = 4
             self.out(text, "INFO", colortext=True, indent=indent)
             sys.stdout.flush()
         if debug:
@@ -2761,7 +2760,7 @@ class FtpEngine:
             out.append(row)
             progress = getattr(self, "_enum_progress", None)
             nested = descend and row.is_directory and recurse and depth_left > 1
-            name_indent = int(getattr(self, "_fileenum_indent", 4))
+            name_indent = int(getattr(self, "_fileenum_indent", 8))
 
             def show() -> None:
                 if getattr(self, "_fileenum_live", False):
@@ -2810,7 +2809,7 @@ class FtpEngine:
                 else:
                     out.append(hit)
                     if getattr(self, "_fileenum_live", False):
-                        self._fileenum_print_name(hit, int(getattr(self, "_fileenum_indent", 4)))
+                        self._fileenum_print_name(hit, int(getattr(self, "_fileenum_indent", 8)))
 
     def _fileenum_collect(self, creds: Creds, here: str) -> list[PathEnumResult]:
         """Every wordlist hit in one directory. Recursion is done by the caller."""
@@ -2847,7 +2846,7 @@ class FtpEngine:
     def _fileenum_sections(self, creds: Creds, here: str, depth_left: int, out: list[PathEnumResult]) -> None:
         """Heading first, then each hit as it is found. Children start only after this directory."""
         self._fileenum_heading(here)
-        self._fileenum_indent = 4
+        self._fileenum_indent = 8
         self._fileenum_live = True
         found = self._fileenum_collect(creds, here)
         self._fileenum_live = False
@@ -2900,7 +2899,7 @@ class FtpEngine:
         self._enum_progress = None
         self._fileenum_shown = set()
         self._fileenum_live = False
-        self._fileenum_indent = 4
+        self._fileenum_indent = 8
         self._fileenum_trace_only = True
         self._modes_vv_indent = 4
         try:
@@ -2924,7 +2923,7 @@ class FtpEngine:
                     ftp.login(user, secret)
                     self._fileenum_binary(ftp)
                     self._access_trace_session(ftp)
-                    self._fileenum_tree_walk(ftp, here, depth, 4, out, root=True)
+                    self._fileenum_tree_walk(ftp, here, depth, 8, out, root=True)
                 finally:
                     progress.finalize()
                     self._enum_progress = None

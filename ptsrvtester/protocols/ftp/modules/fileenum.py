@@ -58,7 +58,7 @@ def run(ctx):
             e._enumpath_streamed = False
             found.extend(e.path_enumeration(creds, names, depth))
             if not e.use_json and not e._enumpath_streamed:
-                e._tprint("No files or directories found", "NOTVULN", indent=0)
+                e._tprint("No files or directories found", "NOTVULN", indent=8)
                 e._enumpath_streamed = True
         e.results.path_enum = found
     except Exception as ex:

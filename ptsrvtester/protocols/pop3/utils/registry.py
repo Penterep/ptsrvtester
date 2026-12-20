@@ -62,7 +62,7 @@ POP3_TESTS: dict[str, dict] = {
         "mods": [
             ["-u", "--user", "<name> …", "Candidate username(s). Default: admin, administrator, root, postmaster, webmaster, support"],
             ["-U", "--users", "<wordlist>", "Username wordlist"],
-            ["-t", "--threads", "<n>", "Threads (default: 1)"],
+            ["-t", "--threads", "<n>", "Threads (default: 5)"],
         ],
     },
     "ANON": {

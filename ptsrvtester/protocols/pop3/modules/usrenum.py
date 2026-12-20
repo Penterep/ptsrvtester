@@ -190,7 +190,7 @@ def run(ctx):
 
     baselines = _baselines(set(names))
     items = [("base", name) for name in baselines] + [("cand", name) for name in names]
-    threads = int(getattr(ctx.args, "noop2_threads", None) or 1)
+    threads = int(getattr(ctx.args, "noop2_threads", None) or 5)
     show_bar = not ctx.json and not ctx.verbose
     progress = ThreadedProgress(len(items), enabled=show_bar, indent=4, bar_indent=4)
     found: list[_Probe] = []
@@ -247,7 +247,7 @@ def run(ctx):
             ctx.report.add_vulnerability(vuln_code=VULNS.WeakCreds.value)
 
     if not hits:
-        ctx.out("No difference from unknown names", "NOTVULN", indent=4)
+        ctx.out("User enumeration is not possible. All names failed the same way.", "NOTVULN", indent=4)
         return
     for row, mark_pass in hits:
         suffix = " (slower PASS)" if _timing_hit(base_rows, row) and _sig(row) == base_sig else ""

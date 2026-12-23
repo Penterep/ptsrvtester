@@ -45,6 +45,8 @@ def run(ctx):
     depth = 5 if raw_depth is None else int(raw_depth)
     found: list = []
     e._fileenum_payloads = 0
+    e._fileenum_ran_users = []
+    e._fileenum_hit_users = []
     try:
         for index, creds in enumerate(accounts):
             if index and not e.use_json:
@@ -56,7 +58,11 @@ def run(ctx):
                     who = f"Authorized access (user: {creds.user})"
                 e._tprint(who, "TITLE", indent=0)
             e._enumpath_streamed = False
-            found.extend(e.path_enumeration(creds, names, depth))
+            e._fileenum_ran_users.append(creds.user)
+            rows = e.path_enumeration(creds, names, depth)
+            found.extend(rows)
+            if any(getattr(row, "exists", False) for row in rows):
+                e._fileenum_hit_users.append(creds.user)
             if not e.use_json and not e._enumpath_streamed:
                 e._tprint("No files or directories found", "NOTVULN", indent=8)
                 e._enumpath_streamed = True

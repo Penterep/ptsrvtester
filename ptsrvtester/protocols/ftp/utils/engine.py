@@ -2472,8 +2472,34 @@ class FtpEngine:
         with self._enumpath_lock:
             self._fileenum_payloads = int(getattr(self, "_fileenum_payloads", 0) or 0) + 1
 
+    def _fileenum_account_line(self, users: list[str] | None = None) -> str:
+        """Same account line ACCESS puts in the PoC. Anonymous is written as Anonymous."""
+        if users is None:
+            users = list(getattr(self, "_fileenum_ran_users", None) or [])
+            if not users:
+                users = [creds.user for creds in self._fileenum_accounts()]
+        labels: list[str] = []
+        for user in users:
+            label = "Anonymous" if str(user).lower() == "anonymous" else str(user)
+            if label and label not in labels:
+                labels.append(label)
+        if not labels:
+            return ""
+        return "Tested with account: " + ", ".join(labels)
+
+    def _fileenum_poc(self, pairs: list[tuple[str, str]]) -> str:
+        """PoC with the account that found the paths, then the proving exchanges."""
+        users = list(getattr(self, "_fileenum_hit_users", None) or [])
+        who = self._fileenum_account_line(users or None)
+        body = format_fileenum_exchange(pairs)
+        if not who:
+            return body
+        if not body:
+            return who
+        return who + "\r\n\r\n" + body
+
     def _fileenum_write_log(self, found: list[PathEnumResult], *, words: int) -> None:
-        """JSON log: wordlist, recursion, extensions, then payload count and hits."""
+        """JSON log: account, wordlist, recursion, extensions, then payload count and hits."""
         ctx = getattr(self, "_ctx", None)
         log = getattr(ctx, "log", None) if ctx is not None else None
         if not callable(log):
@@ -2498,13 +2524,17 @@ class FtpEngine:
                     plain = str(send).replace("**", "")
                     reply = str(recv if recv not in (None, "") else "(no reply)").replace("**", "")
                     pairs.append((plain, reply))
-        lines = [
+        lines = []
+        who = self._fileenum_account_line()
+        if who:
+            lines.append(who)
+        lines.extend([
             f"Wordlist: {wordlist}",
             f"Words: {words}",
             f"Recursive: {'yes' if recursive else 'no'}",
             f"Extensions: {ext_text}",
             f"Payloads sent: {int(getattr(self, '_fileenum_payloads', 0) or 0)}",
-        ]
+        ])
         if pairs:
             lines.append("Communication:")
             lines.append(format_fileenum_exchange(pairs, indent="    "))
@@ -10181,7 +10211,7 @@ class FtpEngine:
                 deferred_vulns.append(
                     {
                         "vuln_code": VULNS.Wordlist.value,
-                        "poc": format_fileenum_exchange(pairs),
+                        "poc": self._fileenum_poc(pairs),
                     }
                 )
 
